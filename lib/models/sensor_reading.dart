@@ -32,7 +32,7 @@ class SensorReading {
   final int water;
 
   bool get isWaterLow => water < 50;
-  String get waterStatusLabel => isWaterLow ? 'Air Mau Habis' : 'Air Penuh';
+  String get waterStatusLabel => isWaterLow ? 'Air Habis' : 'Air Penuh';
 
   double valueFor(SensorMetricType type) => switch (type) {
         SensorMetricType.ppm => ppm.toDouble(),

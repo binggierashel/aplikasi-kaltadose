@@ -235,11 +235,11 @@ class _ThresholdsScreenState extends State<ThresholdsScreen> {
               const Divider(),
               const SizedBox(height: 20),
 
-              // Level air tandon (Sensor Pelampung Diskret: Air Penuh / Air Mau Habis)
+              // Level air tandon (Sensor Pelampung Diskret: Air Penuh / Air Habis)
               Text('Level air tandon', style: theme.textTheme.titleMedium),
               const SizedBox(height: 4),
               Text(
-                'Sensor pelampung (float switch) hanya memiliki 2 kondisi diskret: Air Penuh dan Air Mau Habis.',
+                'Sensor pelampung (float switch) hanya memiliki 2 kondisi diskret: Air Penuh dan Air Habis.',
                 style: theme.textTheme.bodySmall,
               ),
               const SizedBox(height: 12),
@@ -279,8 +279,8 @@ class _ThresholdsScreenState extends State<ThresholdsScreen> {
                     ),
                     const SizedBox(height: 8),
                     const Text(
-                      '• Air Penuh: Pompa nutrisi A/B dan distribusi diizinkan beroperasi.\n'
-                      '• Air Mau Habis: Interlock aktif menghentikan pompa dosing dan membuka solenoid pengisian otomatis.',
+                      '• Air Penuh (0): Pompa nutrisi A/B dan distribusi diizinkan beroperasi.\n'
+                      '• Air Habis (1 / ketarik): Interlock aktif menghentikan pompa dosing dan membuka solenoid pengisian otomatis.',
                       style: TextStyle(
                         fontSize: 11.5,
                         color: AppColors.ink,

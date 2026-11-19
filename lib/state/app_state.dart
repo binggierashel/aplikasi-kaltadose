@@ -1470,9 +1470,9 @@ class AppState extends ChangeNotifier {
     if (updated.isWaterLow) {
       _pushNotification(
         deviceId: updated.id,
-        title: 'Peringatan: Air Mau Habis',
+        title: 'Peringatan: Air Habis',
         text:
-            '${updated.name}: Sensor pelampung mendeteksi Air Mau Habis. Pompa dosing dikunci otomatis.',
+            '${updated.name}: Sensor pelampung mendeteksi Air Habis (nilai 1). Pompa dosing dikunci otomatis.',
         type: NotificationType.sensor,
         severity: NotificationSeverity.critical,
       );

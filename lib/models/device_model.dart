@@ -143,7 +143,7 @@ class IoTDevice {
   ];
 
   bool get isWaterLow => water < 50;
-  String get waterStatusLabel => isWaterLow ? 'Air Mau Habis' : 'Air Penuh';
+  String get waterStatusLabel => isWaterLow ? 'Air Habis' : 'Air Penuh';
   bool get isPpmLow => ppm > 0 && ppm < limits.minPpm;
   bool get isPpmHigh => ppm > limits.maxPpm;
 

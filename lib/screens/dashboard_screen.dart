@@ -210,7 +210,7 @@ class DashboardScreen extends StatelessWidget {
           const SizedBox(height: 14),
           const NoticeBanner(
             text:
-                'Level air tandon: Air Mau Habis! Pompa autodosing dinonaktifkan sementara untuk proteksi hardware.',
+                'Level air tandon: Air Habis! Pompa autodosing dinonaktifkan sementara untuk proteksi hardware.',
             tone: NoticeTone.error,
           ),
         ],
@@ -279,7 +279,7 @@ class DashboardScreen extends StatelessWidget {
                     },
                     icon: const Icon(Icons.waves_rounded, size: 16),
                     label: Text(
-                      device.isWaterLow ? 'Set Air Penuh' : 'Set Mau Habis',
+                      device.isWaterLow ? 'Set Air Penuh' : 'Set Air Habis',
                     ),
                   ),
                 ],

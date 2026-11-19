@@ -159,20 +159,20 @@ void main() {
       expect(state.selectedDevice!.mode, DeviceMode.manual);
       expect(state.selectedDevice!.actuators, everyElement(isFalse));
 
-      // Test discrete water level (Air Penuh / Air Mau Habis) & Random Dummy Data button
+      // Test discrete water level (Air Penuh / Air Habis) & Random Dummy Data button
       expect(
         state.selectedDevice!.waterStatusLabel,
-        isIn(['Air Penuh', 'Air Mau Habis']),
+        isIn(['Air Penuh', 'Air Habis']),
       );
       expect(state.toggleWaterLevelStatus(devId).ok, isTrue);
       expect(
         state.selectedDevice!.waterStatusLabel,
-        isIn(['Air Penuh', 'Air Mau Habis']),
+        isIn(['Air Penuh', 'Air Habis']),
       );
       expect(state.randomizeDummyData(deviceId: devId).ok, isTrue);
       expect(
         state.selectedDevice!.waterStatusLabel,
-        isIn(['Air Penuh', 'Air Mau Habis']),
+        isIn(['Air Penuh', 'Air Habis']),
       );
     });
   });

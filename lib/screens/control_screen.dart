@@ -56,7 +56,7 @@ class ControlScreen extends StatelessWidget {
           'Kontrol manual dikunci saat mode otomatis. Pilih mode Manual untuk menggunakan tombol.';
     } else if (device.isWaterLow) {
       statusNotice =
-          'Interlock aktif: status tandon Air Mau Habis! Pompa A/B dan solenoid distribusi dikunci; hanya solenoid pengisian yang dapat dibuka.';
+          'Interlock aktif: status tandon Air Habis! Pompa A/B dan solenoid distribusi dikunci; hanya solenoid pengisian yang dapat dibuka.';
       statusTone = NoticeTone.error;
     } else {
       statusNotice =
