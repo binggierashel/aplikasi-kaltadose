@@ -4,23 +4,25 @@ class AppColors {
   AppColors._();
 
   static const Color forest = Color(0xFF164F43);
+  static const Color forestLight = Color(0xFF1E6656);
   static const Color green = Color(0xFF26735A);
-  static const Color mint = Color(0xFFE8F2EC);
+  static const Color mint = Color(0xFFEAF5F0);
   static const Color lime = Color(0xFFDCEB9C);
   static const Color brandDot = Color(0xFF8BAA72);
-  static const Color ink = Color(0xFF1C332E);
-  static const Color muted = Color(0xFF667A73);
-  static const Color line = Color(0xFFDFE7E1);
-  static const Color inputBorder = Color(0xFFD6E1D8);
-  static const Color paper = Color(0xFFF5F8F5);
+  static const Color ink = Color(0xFF1B2B28);
+  static const Color muted = Color(0xFF71837E);
+  static const Color line = Color(0xFFE8EEF0);
+  static const Color inputBorder = Color(0xFFDDE5E7);
+  static const Color paper = Color(0xFFF6F8FA);
   static const Color white = Color(0xFFFFFFFF);
-  static const Color softSurface = Color(0xFFEDF3EC);
-  static const Color segmentedBg = Color(0xFFEDF2EC);
-  static const Color avatarBg = Color(0xFFE4EDDF);
-  static const Color storyBg = Color(0xFFE9F0E6);
-  static const Color barTrack = Color(0xFFEDF1EB);
-  static const Color barFill = Color(0xFF83A86B);
-  static const Color unreadBg = Color(0xFFF4F8EF);
+  static const Color softSurface = Color(0xFFF0F4F6);
+  static const Color segmentedBg = Color(0xFFEEF3F4);
+  static const Color avatarBg = Color(0xFFE6F3EC);
+  static const Color storyBg = Color(0xFFEDF4EF);
+  static const Color barTrack = Color(0xFFEEF2F3);
+  static const Color barFill = Color(0xFF5FA37D);
+  static const Color unreadBg = Color(0xFFF3F8F5);
+  static const Color cardShadow = Color(0x0B152A26);
 
   static const Color orange = Color(0xFFA35C12);
   static const Color orangeBg = Color(0xFFFCF1E1);
@@ -172,7 +174,7 @@ class AppTheme {
         elevation: 0,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(18),
           side: const BorderSide(color: AppColors.line),
         ),
       ),
@@ -188,27 +190,27 @@ class AppTheme {
           color: AppColors.muted.withValues(alpha: 0.7),
         ),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(9),
+          borderRadius: BorderRadius.circular(12),
           borderSide: const BorderSide(color: AppColors.inputBorder),
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(9),
+          borderRadius: BorderRadius.circular(12),
           borderSide: const BorderSide(color: AppColors.inputBorder),
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(9),
+          borderRadius: BorderRadius.circular(12),
           borderSide: const BorderSide(color: AppColors.green, width: 1.6),
         ),
         disabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(9),
+          borderRadius: BorderRadius.circular(12),
           borderSide: const BorderSide(color: AppColors.line),
         ),
         errorBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(9),
+          borderRadius: BorderRadius.circular(12),
           borderSide: const BorderSide(color: AppColors.red),
         ),
         focusedErrorBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(9),
+          borderRadius: BorderRadius.circular(12),
           borderSide: const BorderSide(color: AppColors.red, width: 1.6),
         ),
       ),
@@ -221,7 +223,7 @@ class AppTheme {
           elevation: 0,
           minimumSize: const Size(0, 44),
           padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
           textStyle: AppFonts.dmSans(
             fontSize: 13,
             fontWeight: FontWeight.w700,
@@ -236,7 +238,7 @@ class AppTheme {
           side: const BorderSide(color: AppColors.line),
           minimumSize: const Size(0, 44),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
           textStyle: AppFonts.dmSans(
             fontSize: 13,
             fontWeight: FontWeight.w700,

@@ -28,6 +28,10 @@ class _ThresholdsScreenState extends State<ThresholdsScreen> {
   final _tempMaxCtrl = TextEditingController();
   final _waterMinCtrl = TextEditingController();
   final _waterMaxCtrl = TextEditingController();
+  final _dosingPulseCtrl = TextEditingController();
+  final _dosingGapCtrl = TextEditingController();
+  final _dilutePulseCtrl = TextEditingController();
+  final _mixingWaitCtrl = TextEditingController();
 
   String? _loadedDeviceId;
   String? _error;
@@ -44,6 +48,10 @@ class _ThresholdsScreenState extends State<ThresholdsScreen> {
     _tempMaxCtrl.text = l.tempMax.toString();
     _waterMinCtrl.text = '${l.waterMin}';
     _waterMaxCtrl.text = '${l.waterMax}';
+    _dosingPulseCtrl.text = '${l.dosingPulseSec}';
+    _dosingGapCtrl.text = '${l.dosingGapSec}';
+    _dilutePulseCtrl.text = '${l.dilutePulseSec}';
+    _mixingWaitCtrl.text = '${l.mixingWaitSec}';
     _error = null;
   }
 
@@ -57,6 +65,10 @@ class _ThresholdsScreenState extends State<ThresholdsScreen> {
     _tempMaxCtrl.dispose();
     _waterMinCtrl.dispose();
     _waterMaxCtrl.dispose();
+    _dosingPulseCtrl.dispose();
+    _dosingGapCtrl.dispose();
+    _dilutePulseCtrl.dispose();
+    _mixingWaitCtrl.dispose();
     super.dispose();
   }
 
@@ -70,6 +82,10 @@ class _ThresholdsScreenState extends State<ThresholdsScreen> {
     final tempMax = double.tryParse(_tempMaxCtrl.text.trim().replaceAll(',', '.'));
     final waterMin = int.tryParse(_waterMinCtrl.text.trim());
     final waterMax = int.tryParse(_waterMaxCtrl.text.trim());
+    final dosingPulseSec = int.tryParse(_dosingPulseCtrl.text.trim());
+    final dosingGapSec = int.tryParse(_dosingGapCtrl.text.trim());
+    final dilutePulseSec = int.tryParse(_dilutePulseCtrl.text.trim());
+    final mixingWaitSec = int.tryParse(_mixingWaitCtrl.text.trim());
 
     if (minPpm == null ||
         maxPpm == null ||
@@ -78,7 +94,11 @@ class _ThresholdsScreenState extends State<ThresholdsScreen> {
         tempMin == null ||
         tempMax == null ||
         waterMin == null ||
-        waterMax == null) {
+        waterMax == null ||
+        dosingPulseSec == null ||
+        dosingGapSec == null ||
+        dilutePulseSec == null ||
+        mixingWaitSec == null) {
       setState(() => _error = 'Pastikan seluruh kolom diisi dengan angka yang valid.');
       return;
     }
@@ -95,6 +115,10 @@ class _ThresholdsScreenState extends State<ThresholdsScreen> {
         tempMax: tempMax,
         waterMin: waterMin,
         waterMax: waterMax,
+        dosingPulseSec: dosingPulseSec,
+        dosingGapSec: dosingGapSec,
+        dilutePulseSec: dilutePulseSec,
+        mixingWaitSec: mixingWaitSec,
       ),
     );
     if (!res.ok) {
@@ -202,7 +226,47 @@ class _ThresholdsScreenState extends State<ThresholdsScreen> {
                 label: 'Toleransi histeresis (ppm)',
                 controller: _tolerancePpmCtrl,
                 enabled: !locked,
-                hint: 'Pemicu dosing otomatis saat PPM < (target - toleransi).',
+                hint: 'Dosing jika PPM < (target - toleransi); pengenceran jika PPM > (target + toleransi).',
+              ),
+
+              const SizedBox(height: 20),
+              const Divider(),
+              const SizedBox(height: 20),
+
+              // Durasi Pulse & Jeda Pengadukan (Autodosing + Pengenceran)
+              Text('Durasi pulse & pengadukan', style: theme.textTheme.titleMedium),
+              const SizedBox(height: 4),
+              Text(
+                'Atur lama pompa menyala per siklus dan waktu tunggu pengadukan agar PPM tidak overshoot.',
+                style: theme.textTheme.bodySmall,
+              ),
+              const SizedBox(height: 14),
+              _NumberField(
+                label: 'Durasi pulse nutrisi A & B (detik)',
+                controller: _dosingPulseCtrl,
+                enabled: !locked,
+                hint: 'Rentang 1–60 detik. Pompa A dan B memakai durasi sama agar rasio 1:1.',
+              ),
+              const SizedBox(height: 14),
+              _NumberField(
+                label: 'Jeda antara nutrisi A dan B (detik)',
+                controller: _dosingGapCtrl,
+                enabled: !locked,
+                hint: 'Rentang 0–60 detik. Mencegah pekatan A & B bertemu langsung dan mengendap.',
+              ),
+              const SizedBox(height: 14),
+              _NumberField(
+                label: 'Durasi pulse pengenceran air (detik)',
+                controller: _dilutePulseCtrl,
+                enabled: !locked,
+                hint: 'Rentang 1–120 detik. Lama solenoid air terbuka per siklus saat PPM lebih.',
+              ),
+              const SizedBox(height: 14),
+              _NumberField(
+                label: 'Jeda pengadukan / evaluasi ulang (detik)',
+                controller: _mixingWaitCtrl,
+                enabled: !locked,
+                hint: 'Rentang 5–600 detik. Waktu tunggu agar larutan homogen sebelum cek PPM lagi.',
               ),
 
               const SizedBox(height: 20),
@@ -213,7 +277,7 @@ class _ThresholdsScreenState extends State<ThresholdsScreen> {
               Text('Suhu larutan', style: theme.textTheme.titleMedium),
               const SizedBox(height: 4),
               Text(
-                'Rentang contoh untuk tampilan; bukan rekomendasi agronomi.',
+                'Atur batas bawah dan batas atas suhu larutan tandon (°C).',
                 style: theme.textTheme.bodySmall,
               ),
               const SizedBox(height: 14),
@@ -349,7 +413,7 @@ class _ThresholdsScreenState extends State<ThresholdsScreen> {
         const SizedBox(height: 14),
         const NoticeBanner(
           text:
-              'Angka di sini adalah data contoh simulasi lokal. Logika dosing, jeda pencampuran, dan pengaman perangkat pada sistem nyata mengikuti konfigurasi firmware ESP32-S3.',
+              'Pengaturan ambang batas dikirim ke ESP32-S3 melalui Firebase untuk logika autodosing dan pengaman perangkat.',
         ),
       ],
     );

@@ -18,6 +18,7 @@ class DeviceDetailScreen extends StatelessWidget {
     required this.onOpenControl,
     required this.onOpenThresholds,
     required this.onOpenMaintenance,
+    required this.onOpenWebOta,
     required this.onDeleted,
   });
 
@@ -27,6 +28,7 @@ class DeviceDetailScreen extends StatelessWidget {
   final VoidCallback onOpenControl;
   final VoidCallback onOpenThresholds;
   final VoidCallback onOpenMaintenance;
+  final VoidCallback onOpenWebOta;
   final VoidCallback onDeleted;
 
   @override
@@ -130,6 +132,16 @@ class DeviceDetailScreen extends StatelessWidget {
               ),
               KaltaDetailRow(label: 'Versi firmware', value: device.firmware),
               KaltaDetailRow(
+                label: 'IP / Web OTA',
+                value: (device.otaUrl != null && device.otaUrl!.isNotEmpty)
+                    ? device.otaUrl!
+                    : (device.ipAddress != null &&
+                            device.ipAddress!.isNotEmpty &&
+                            device.ipAddress != '0.0.0.0'
+                        ? 'http://${device.ipAddress}'
+                        : 'Belum terdeteksi'),
+              ),
+              KaltaDetailRow(
                 label: 'Data terakhir diterima',
                 value: AppFormatters.dateTimeShort(device.lastUpdate),
               ),
@@ -188,44 +200,17 @@ class DeviceDetailScreen extends StatelessWidget {
                 icon: const Icon(Icons.build_outlined, size: 18),
                 label: const Text('Perawatan & kalibrasi TDS'),
               ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 14),
-
-        // Simulasi koneksi
-        KaltaCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                'Simulasi koneksi',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              const SizedBox(height: 6),
-              Text(
-                'Coba kondisi online dan offline untuk menguji pengaman kontrol serta kalibrasi, tanpa mengubah perangkat fisik.',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-              const SizedBox(height: 14),
-              OutlinedButton.icon(
-                onPressed: () {
-                  final res = state.toggleDeviceOnline(device.id);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text(res.message)),
-                  );
-                },
-                icon: const Icon(Icons.refresh_rounded, size: 18),
-                label: Text(
-                  device.online
-                      ? 'Simulasikan offline'
-                      : 'Simulasikan online',
+              if (state.isOwner) ...[
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  onPressed: onOpenWebOta,
+                  icon: const Icon(Icons.system_update_alt_rounded, size: 18),
+                  label: const Text('Update Firmware (Web OTA)'),
                 ),
-              ),
+              ],
             ],
           ),
         ),
-
         if (state.isOwner) ...[
           const SizedBox(height: 14),
           KaltaCard(

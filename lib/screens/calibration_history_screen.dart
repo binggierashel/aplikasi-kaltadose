@@ -124,9 +124,9 @@ class _CalibrationHistoryScreenState extends State<CalibrationHistoryScreen> {
                               : BadgeTone.warning;
                       final verifText = r.status == 'Tersimpan'
                           ? (r.verified == true
-                              ? 'Lulus simulasi'
+                              ? 'Lulus'
                               : r.verified == false
-                                  ? 'Gagal simulasi'
+                                  ? 'Gagal'
                                   : 'Belum dilakukan')
                           : 'Tidak berlaku';
                       return Container(
@@ -167,7 +167,7 @@ class _CalibrationHistoryScreenState extends State<CalibrationHistoryScreen> {
                                 ),
                                 const SizedBox(width: 8),
                                 StatusBadge(
-                                  label: '${r.status} · simulasi',
+                                  label: r.status,
                                   tone: statusTone,
                                 ),
                               ],

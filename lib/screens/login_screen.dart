@@ -25,14 +25,6 @@ class _LoginScreenState extends State<LoginScreen> {
     super.dispose();
   }
 
-  void _fillDemo(String username, String password) {
-    setState(() {
-      _usernameCtrl.text = username;
-      _passwordCtrl.text = password;
-      _errorText = null;
-    });
-  }
-
   void _submit() {
     FocusScope.of(context).unfocus();
     final state = AppStateScope.read(context);
@@ -98,6 +90,15 @@ class _LoginScreenState extends State<LoginScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    if (state.isPhoneOffline) ...[
+                      const NoticeBanner(
+                        tone: NoticeTone.error,
+                        icon: Icons.wifi_off_rounded,
+                        text:
+                            'HP Anda sedang offline (tidak ada internet). Periksa WiFi atau data seluler untuk sinkronisasi akun & perangkat.',
+                      ),
+                      const SizedBox(height: 14),
+                    ],
                     if (state.sessionExpiredBanner != null) ...[
                       NoticeBanner(
                         text: state.sessionExpiredBanner!,
@@ -190,44 +191,6 @@ class _LoginScreenState extends State<LoginScreen> {
                           SizedBox(width: 8),
                           Icon(Icons.chevron_right_rounded, size: 18),
                         ],
-                      ),
-                    ),
-
-                    const SizedBox(height: 26),
-                    const Divider(),
-                    const SizedBox(height: 20),
-
-                    Text(
-                      'Coba aplikasi dengan akun simulasi',
-                      style: theme.textTheme.labelSmall,
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: () => _fillDemo('owner', 'owner123'),
-                            icon: const Icon(Icons.group_outlined, size: 17),
-                            label: const Text('Owner'),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: OutlinedButton.icon(
-                            onPressed: () => _fillDemo('petani', 'petani123'),
-                            icon: const Icon(Icons.eco_outlined, size: 17),
-                            label: const Text('Petani'),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    const Text(
-                      'Owner: owner / owner123 · Petani: petani / petani123\nMode simulasi lokal tersimpan di penyimpanan perangkat.',
-                      style: TextStyle(
-                        fontSize: 11,
-                        height: 1.5,
-                        color: AppColors.muted,
                       ),
                     ),
                   ],

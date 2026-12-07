@@ -8,15 +8,17 @@ class KaltaCard extends StatelessWidget {
     required this.child,
     this.padding = const EdgeInsets.all(18),
     this.color = AppColors.white,
-    this.borderColor = AppColors.line,
-    this.radius = 14,
+    this.borderColor,
+    this.radius = 18,
+    this.showShadow = true,
   });
 
   final Widget child;
   final EdgeInsetsGeometry padding;
   final Color color;
-  final Color borderColor;
+  final Color? borderColor;
   final double radius;
+  final bool showShadow;
 
   @override
   Widget build(BuildContext context) {
@@ -26,7 +28,18 @@ class KaltaCard extends StatelessWidget {
       decoration: BoxDecoration(
         color: color,
         borderRadius: BorderRadius.circular(radius),
-        border: Border.all(color: borderColor),
+        border: borderColor != null
+            ? Border.all(color: borderColor!)
+            : Border.all(color: AppColors.line.withValues(alpha: 0.7)),
+        boxShadow: showShadow
+            ? const [
+                BoxShadow(
+                  color: AppColors.cardShadow,
+                  blurRadius: 16,
+                  offset: Offset(0, 4),
+                ),
+              ]
+            : null,
       ),
       child: child,
     );

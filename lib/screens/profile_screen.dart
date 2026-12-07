@@ -140,7 +140,7 @@ class ProfileScreen extends StatelessWidget {
               Text('Keamanan akun', style: theme.textTheme.titleLarge),
               const SizedBox(height: 4),
               Text(
-                'Gunakan password minimal 8 karakter yang tidak mudah ditebak.',
+                'Gunakan password minimal 6 karakter yang tidak mudah ditebak.',
                 style: theme.textTheme.bodySmall,
               ),
               const SizedBox(height: 14),
@@ -148,52 +148,6 @@ class ProfileScreen extends StatelessWidget {
                 onPressed: onChangePassword,
                 icon: const Icon(Icons.lock_outline_rounded, size: 17),
                 label: const Text('Ubah password'),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 14),
-
-        // Pratinjau peran (simulasi)
-        KaltaCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Pratinjau peran', style: theme.textTheme.titleLarge),
-              const SizedBox(height: 6),
-              Text(
-                'Khusus simulasi lokal: berpindah akun demo untuk membandingkan hak akses Owner dan Petani.',
-                style: theme.textTheme.bodySmall,
-              ),
-              const SizedBox(height: 14),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: () {
-                        final res = state.previewRole(UserRole.owner);
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text(res.message)),
-                        );
-                        if (res.ok) onRoleSwitched();
-                      },
-                      child: const Text('Sebagai Owner'),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: () {
-                        final res = state.previewRole(UserRole.petani);
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text(res.message)),
-                        );
-                        if (res.ok) onRoleSwitched();
-                      },
-                      child: const Text('Sebagai Petani'),
-                    ),
-                  ),
-                ],
               ),
             ],
           ),

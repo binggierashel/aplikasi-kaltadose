@@ -4,25 +4,55 @@ import 'package:material_ui/material_ui.dart';
 import '../core/theme/app_theme.dart';
 import '../core/utils/export_service.dart';
 import '../core/utils/formatters.dart';
+import '../core/widgets/confirm_dialog.dart';
 import '../core/widgets/kalta_card.dart';
 import '../core/widgets/sensor_line_chart.dart';
 import '../models/sensor_reading.dart';
+import '../state/app_state.dart';
 import '../state/app_state_scope.dart';
 
 class HistoryScreen extends StatefulWidget {
-  const HistoryScreen({super.key});
+  const HistoryScreen({
+    super.key,
+    this.initialRange = 'day',
+    this.initialDeviceId,
+  });
+
+  final String initialRange;
+  final String? initialDeviceId;
 
   @override
   State<HistoryScreen> createState() => _HistoryScreenState();
 }
 
 class _HistoryScreenState extends State<HistoryScreen> {
-  String _deviceFilter = 'all';
+  late String _deviceFilter;
   SensorMetricType _metric = SensorMetricType.ppm;
-  String _range = 'day'; // day | three | all
+  late String _range; // day | three | week | month | all
   DateTime? _dateFrom;
   DateTime? _dateTo;
   bool _exporting = false;
+  bool _deleting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _deviceFilter = widget.initialDeviceId ?? 'all';
+    _range = widget.initialRange;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _syncCloudHistory();
+    });
+  }
+
+  Future<void> _syncCloudHistory() async {
+    final state = AppStateScope.read(context);
+    await state.loadHistoryFromFirebase(
+      deviceFilter: _deviceFilter,
+      range: _range,
+      dateFrom: _dateFrom,
+      dateTo: _dateTo,
+    );
+  }
 
   Future<void> _pickDate({required bool isFrom}) async {
     final initial = isFrom
@@ -42,6 +72,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
           _dateTo = picked;
         }
       });
+      _syncCloudHistory();
     }
   }
 
@@ -52,6 +83,76 @@ class _HistoryScreenState extends State<HistoryScreen> {
       _dateFrom = null;
       _dateTo = null;
     });
+    _syncCloudHistory();
+  }
+
+  Future<void> _exportRetentionCsv(HistoryRetentionStatus alert) async {
+    setState(() {
+      _deviceFilter = alert.deviceId;
+      _range = 'month';
+      _dateFrom = null;
+      _dateTo = null;
+    });
+    await _syncCloudHistory();
+    if (!mounted) return;
+    await _handleExport(excel: false);
+  }
+
+  Future<void> _handleDeleteFiltered(int rowCount) async {
+    final state = AppStateScope.read(context);
+    final scopeLabel = _deviceFilter == 'all'
+        ? 'semua perangkat'
+        : state.deviceNameById(_deviceFilter);
+    final isFullRange =
+        _range == 'all' && _dateFrom == null && _dateTo == null;
+
+    final confirmed = await showKaltaConfirmDialog(
+      context: context,
+      title: 'Hapus riwayat sensor?',
+      message: isFullRange
+          ? 'Seluruh riwayat sensor untuk $scopeLabel ($rowCount data lokal & arsip cloud) akan dihapus permanen.'
+          : '$rowCount data riwayat sensor pada filter saat ini ($scopeLabel) akan dihapus permanen dari aplikasi dan Firebase.',
+      confirmLabel: 'Hapus riwayat',
+      isDanger: true,
+    );
+    if (!confirmed || !mounted) return;
+
+    setState(() => _deleting = true);
+    try {
+      final res = await state.deleteSensorHistory(
+        deviceFilter: _deviceFilter,
+        range: _range,
+        dateFrom: _dateFrom,
+        dateTo: _dateTo,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(res.message)),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _deleting = false);
+    }
+  }
+
+  Future<void> _handleDeleteSingle(SensorReading reading) async {
+    final state = AppStateScope.read(context);
+    final confirmed = await showKaltaConfirmDialog(
+      context: context,
+      title: 'Hapus data pembacaan?',
+      message:
+          'Hapus data ${state.deviceNameById(reading.deviceId)} pada ${AppFormatters.dateTimeShort(reading.time)} (${AppFormatters.integer(reading.ppm)} ppm)?',
+      confirmLabel: 'Hapus',
+      isDanger: true,
+    );
+    if (!confirmed || !mounted) return;
+
+    final res = await state.deleteSingleSensorReading(reading);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(res.message)),
+      );
+    }
   }
 
   Future<void> _handleExport({required bool excel}) async {
@@ -79,7 +180,11 @@ class _HistoryScreenState extends State<HistoryScreen> {
               ? '24 jam terakhir'
               : _range == 'three'
                   ? '3 hari terakhir'
-                  : 'Semua waktu');
+                  : _range == 'week'
+                      ? '7 hari terakhir'
+                      : _range == 'month'
+                          ? '30 hari terakhir'
+                          : 'Semua waktu');
 
       final payload = excel
           ? await ExportService.exportXlsx(
@@ -262,15 +367,106 @@ class _HistoryScreenState extends State<HistoryScreen> {
         : graphCandidates;
 
     final tableRows = rows.reversed.take(60).toList();
+    final retentionAlert = safeDeviceFilter == 'all'
+        ? state.activeRetentionAlert
+        : state.retentionStatusFor(safeDeviceFilter);
+    final showRetentionBanner =
+        retentionAlert != null && retentionAlert.isNearLimit;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const KaltaPageHeader(
+        KaltaPageHeader(
           title: 'Riwayat sensor',
-          subtitle: 'Telusuri pembacaan berdasarkan perangkat dan tanggal.',
+          subtitle:
+              'Arsip otomatis tiap 5 menit (maks. 30 hari) per perangkat.',
+          action: state.firebaseEnabled
+              ? OutlinedButton.icon(
+                  onPressed:
+                      state.loadingCloudHistory ? null : _syncCloudHistory,
+                  icon: Icon(
+                    state.loadingCloudHistory
+                        ? Icons.sync_rounded
+                        : Icons.cloud_download_outlined,
+                    size: 16,
+                  ),
+                  label: Text(
+                    state.loadingCloudHistory ? 'Memuat...' : 'Muat Cloud',
+                  ),
+                )
+              : null,
         ),
         const SizedBox(height: 14),
+
+        if (showRetentionBanner) ...[
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: retentionAlert.daysRemaining <= 1
+                  ? AppColors.redBg
+                  : AppColors.warningBg,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: retentionAlert.daysRemaining <= 1
+                    ? AppColors.red
+                    : AppColors.warningText,
+                width: 1,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      Icons.warning_amber_rounded,
+                      size: 18,
+                      color: retentionAlert.daysRemaining <= 1
+                          ? AppColors.red
+                          : AppColors.warningText,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        retentionAlert.isAtLimit
+                            ? 'Arsip data mencapai batas 30 hari!'
+                            : 'Arsip data mendekati 30 hari (${retentionAlert.spanDays}/30 hari)',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                          color: retentionAlert.daysRemaining <= 1
+                              ? AppColors.red
+                              : AppColors.warningText,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '${retentionAlert.deviceName}: Data sejak ${AppFormatters.dateIso(retentionAlert.oldestDate)} '
+                  '(sisa ${retentionAlert.daysRemaining} hari sebelum data terlama terhapus otomatis). '
+                  'Segera unduh CSV untuk menyimpan cadangan data Anda.',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    height: 1.45,
+                    color: AppColors.ink,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                ElevatedButton.icon(
+                  onPressed: _exporting
+                      ? null
+                      : () => _exportRetentionCsv(retentionAlert),
+                  icon: const Icon(Icons.download_rounded, size: 16),
+                  label: const Text('Unduh CSV 30 Hari'),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+        ],
 
         // Device filter
         Container(
@@ -298,7 +494,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
                 ),
               ],
               onChanged: (v) {
-                if (v != null) setState(() => _deviceFilter = v);
+                if (v != null) {
+                  setState(() => _deviceFilter = v);
+                  _syncCloudHistory();
+                }
               },
             ),
           ),
@@ -413,10 +612,21 @@ class _HistoryScreenState extends State<HistoryScreen> {
                               value: 'three',
                               child: Text('3 hari'),
                             ),
+                            DropdownMenuItem(
+                              value: 'week',
+                              child: Text('7 hari'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'month',
+                              child: Text('30 hari'),
+                            ),
                             DropdownMenuItem(value: 'all', child: Text('Semua')),
                           ],
                           onChanged: (v) {
-                            if (v != null) setState(() => _range = v);
+                            if (v != null) {
+                              setState(() => _range = v);
+                              _syncCloudHistory();
+                            }
                           },
                         ),
                       ),
@@ -447,14 +657,14 @@ class _HistoryScreenState extends State<HistoryScreen> {
             children: [
               KaltaSectionHead(
                 title: 'Data pembacaan',
-                subtitle: '${rows.length} data simulasi',
+                subtitle: '${rows.length} data pembacaan',
               ),
               const SizedBox(height: 12),
               Row(
                 children: [
                   Expanded(
                     child: ElevatedButton.icon(
-                      onPressed: (_exporting || rows.isEmpty)
+                      onPressed: (_exporting || _deleting || rows.isEmpty)
                           ? null
                           : () => _handleExport(excel: true),
                       icon: const Icon(Icons.download_rounded, size: 17),
@@ -463,13 +673,41 @@ class _HistoryScreenState extends State<HistoryScreen> {
                   ),
                   const SizedBox(width: 8),
                   OutlinedButton.icon(
-                    onPressed: (_exporting || rows.isEmpty)
+                    onPressed: (_exporting || _deleting || rows.isEmpty)
                         ? null
                         : () => _handleExport(excel: false),
                     icon: const Icon(Icons.download_rounded, size: 17),
                     label: const Text('CSV'),
                   ),
                 ],
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: (_exporting ||
+                          _deleting ||
+                          (rows.isEmpty &&
+                              !(_range == 'all' &&
+                                  _dateFrom == null &&
+                                  _dateTo == null)))
+                      ? null
+                      : () => _handleDeleteFiltered(rows.length),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.red,
+                    side: const BorderSide(color: AppColors.red),
+                  ),
+                  icon: const Icon(Icons.delete_outline_rounded, size: 17),
+                  label: Text(
+                    _deleting
+                        ? 'Menghapus riwayat...'
+                        : (_range == 'all' &&
+                                _dateFrom == null &&
+                                _dateTo == null)
+                            ? 'Hapus semua riwayat'
+                            : 'Hapus riwayat sesuai filter (${rows.length})',
+                  ),
+                ),
               ),
               const SizedBox(height: 16),
               if (tableRows.isEmpty)
@@ -514,6 +752,21 @@ class _HistoryScreenState extends State<HistoryScreen> {
                               style: const TextStyle(
                                 fontSize: 11,
                                 color: AppColors.muted,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            InkWell(
+                              onTap: _deleting
+                                  ? null
+                                  : () => _handleDeleteSingle(r),
+                              borderRadius: BorderRadius.circular(6),
+                              child: const Padding(
+                                padding: EdgeInsets.all(4),
+                                child: Icon(
+                                  Icons.delete_outline_rounded,
+                                  size: 16,
+                                  color: AppColors.red,
+                                ),
                               ),
                             ),
                           ],

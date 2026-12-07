@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/theme/app_theme.dart';
 import '../core/utils/formatters.dart';
+import '../core/widgets/confirm_dialog.dart';
 import '../core/widgets/kalta_card.dart';
 import '../core/widgets/status_badge.dart';
 import '../state/app_state_scope.dart';
@@ -35,6 +36,24 @@ class _ActivityScreenState extends State<ActivityScreen> {
     super.dispose();
   }
 
+  Future<void> _handleClearLogs(int count) async {
+    final state = AppStateScope.read(context);
+    final confirmed = await showKaltaConfirmDialog(
+      context: context,
+      title: 'Hapus riwayat aktivitas?',
+      message: _category == 'Semua'
+          ? 'Seluruh riwayat aktivitas ($count log) akan dihapus dari perangkat ini.'
+          : '$count log aktivitas kategori "$_category" akan dihapus dari perangkat ini.',
+      confirmLabel: 'Hapus',
+      isDanger: true,
+    );
+    if (!confirmed || !mounted) return;
+    final res = state.clearActivityLogs(category: _category);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(res.message)),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = AppStateScope.of(context);
@@ -51,9 +70,20 @@ class _ActivityScreenState extends State<ActivityScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const KaltaPageHeader(
+        KaltaPageHeader(
           title: 'Riwayat aktivitas',
           subtitle: 'Lihat siapa yang mengubah kontrol dan pengaturan perangkat.',
+          action: OutlinedButton.icon(
+            onPressed: rows.isEmpty ? null : () => _handleClearLogs(rows.length),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: AppColors.red,
+              side: BorderSide(
+                color: rows.isEmpty ? AppColors.line : AppColors.red,
+              ),
+            ),
+            icon: const Icon(Icons.delete_outline_rounded, size: 16),
+            label: const Text('Hapus'),
+          ),
         ),
         const SizedBox(height: 14),
 

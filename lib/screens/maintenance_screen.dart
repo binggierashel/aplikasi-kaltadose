@@ -53,7 +53,7 @@ class MaintenanceScreen extends StatelessWidget {
           context: context,
           title: 'Mulai mode perawatan?',
           message:
-              'Pompa dan solenoid ${device.name} akan dimatikan dalam simulasi. Mode operasi dan ambang batas dikunci untuk semua peran selama perawatan.',
+              'Pompa dan solenoid ${device.name} akan dimatikan. Mode operasi dan ambang batas dikunci untuk semua peran selama perawatan.',
           confirmLabel: 'Mulai perawatan',
           isDanger: false,
         );
@@ -105,7 +105,7 @@ class MaintenanceScreen extends StatelessWidget {
 
         const NoticeBanner(
           text:
-              'Alur sistem: aplikasi mengirim referensi → ESP menghitung dan menyimpan secara atomik ke NVS → ESP mengirim konfirmasi ACK. Pada build lokal ini proses ESP disimulasikan interaktif.',
+              'Alur sistem: aplikasi mengirim referensi → ESP32-S3 menyimpan faktor kalibrasi ke NVS → ESP32-S3 mengirim konfirmasi ACK via Firebase.',
         ),
         const SizedBox(height: 14),
 
@@ -207,7 +207,7 @@ class MaintenanceScreen extends StatelessWidget {
               const SizedBox(height: 10),
               Text(
                 active != null
-                    ? 'Konfirmasi ESP simulasi: ${AppFormatters.dateTimeShort(active.time)} · ${active.verified ? 'Terverifikasi secara simulasi' : 'Perlu verifikasi'}'
+                    ? 'Konfirmasi ESP: ${AppFormatters.dateTimeShort(active.time)} · ${active.verified ? 'Terverifikasi' : 'Perlu verifikasi'}'
                     : 'Belum pernah dikalibrasi pada perangkat ini.',
                 style: Theme.of(context).textTheme.labelSmall,
               ),

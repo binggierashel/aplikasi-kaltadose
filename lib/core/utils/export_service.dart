@@ -149,7 +149,7 @@ class ExportService {
         ? 'Semua perangkat'
         : _deviceName(devices, deviceFilter);
     final filterText =
-        'Perangkat: $deviceLabel · Periode: $rangeLabel · ${rows.length} data simulasi · Diunduh ${AppFormatters.dateTimeShort(DateTime.now())} oleh $actorName';
+        'Perangkat: $deviceLabel · Periode: $rangeLabel · ${rows.length} data pembacaan · Diunduh ${AppFormatters.dateTimeShort(DateTime.now())} oleh $actorName';
 
     final archive = Archive();
     void addXml(String name, String xml) {
@@ -295,7 +295,7 @@ class ExportService {
       '<sheetFormatPr defaultRowHeight="18"/>'
       '<cols>$colsXml</cols>'
       '<sheetData>'
-      '<row r="1" ht="24" customHeight="1">${textCell('A1', 'Riwayat Sensor Kalta Dose', 1)}</row>'
+      '<row r="1" ht="24" customHeight="1">${textCell('A1', 'Riwayat Sensor Kalta Farm', 1)}</row>'
       '<row r="2">${textCell('A2', filterText, 2)}</row>'
       '<row r="$headerRow" ht="22" customHeight="1">$headerCellsXml</row>'
       '${bodyBuf.toString()}'

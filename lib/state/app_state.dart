@@ -5,6 +5,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
+import '../config/firebase_config.dart';
 import '../core/utils/formatters.dart';
 import '../models/activity_log.dart';
 import '../models/calibration_model.dart';
@@ -12,6 +13,8 @@ import '../models/device_model.dart';
 import '../models/notification_item.dart';
 import '../models/sensor_reading.dart';
 import '../models/user_model.dart';
+import '../services/firebase_rtdb_service.dart';
+import '../services/local_notification_service.dart';
 
 class ActionResult {
   const ActionResult.ok([this.message = '']) : ok = true;
@@ -21,10 +24,43 @@ class ActionResult {
   final String message;
 }
 
+class HistoryRetentionStatus {
+  const HistoryRetentionStatus({
+    required this.deviceId,
+    required this.deviceName,
+    required this.oldestDate,
+    required this.spanDays,
+    required this.storedDaysCount,
+    required this.daysRemaining,
+  });
+
+  final String deviceId;
+  final String deviceName;
+  final DateTime oldestDate;
+  final int spanDays;
+  final int storedDaysCount;
+  final int daysRemaining;
+
+  bool get isNearLimit => spanDays >= AppState.historyAlertThresholdDays;
+  bool get isAtLimit => spanDays >= AppState.historyRetentionDays;
+
+  String get alertKey =>
+      '$deviceId-${oldestDate.year}-${oldestDate.month}-${oldestDate.day}-$spanDays';
+}
+
 class AppState extends ChangeNotifier {
-  static const String _storageFileName = 'kalta_dose_state_v2.json';
+  static const int historyRetentionDays = 30;
+  static const int historyAlertThresholdDays = 25;
+  static const int _maxInMemoryReadings = 10000;
+  static const String _storageFileName = 'kalta_dose_state_v3.json';
   static const Duration _inactivityTimeout = Duration(minutes: 30);
   static bool disableDiskPersistenceForTests = false;
+  static const Set<String> _legacyDummyDeviceIds = {
+    'ESP32S3-01',
+    'ESP32S3-02',
+    'ESP32S3-03',
+    FirebaseConfig.dummyDeviceId,
+  };
 
   File get _stateFile => File(
         '${Directory.systemTemp.path}${Platform.pathSeparator}$_storageFileName',
@@ -47,10 +83,46 @@ class AppState extends ChangeNotifier {
 
   Timer? _telemetryTimer;
   Timer? _inactivityTimer;
+  Timer? _firebasePollTimer;
+  Timer? _connectivityTimer;
+  bool _firebasePollingBusy = false;
+  bool _isPhoneOffline = false;
+  final Map<String, DateTime> _localControlHoldUntil = {};
+  final Map<String, List<String>> _historyDatesByDevice = {};
+  final Set<String> _notifiedRetentionKeys = {};
+  String? _dismissedRetentionAlertKey;
+  bool _loadingCloudHistory = false;
+  DateTime? _lastHistoryDatesCheck;
   final math.Random _rng = math.Random();
+
+  // Firebase Realtime Database state
+  bool _firebaseEnabled = !disableDiskPersistenceForTests &&
+      FirebaseConfig.isConfiguredUrl(FirebaseConfig.defaultDatabaseUrl);
+  String _firebaseUrl = FirebaseConfig.defaultDatabaseUrl;
+  String _firebaseAuth = FirebaseConfig.defaultAuthToken;
+  String _mlServerUrl = 'http://192.168.1.100:8000';
+  bool _firebaseConnected = false;
+  String _firebaseStatusMessage = 'Mode simulasi lokal';
+  DateTime? _lastFirebaseSync;
+
+  FirebaseRtdbService get _rtdb => FirebaseRtdbService(
+        databaseUrl: _firebaseUrl,
+        authToken: _firebaseAuth,
+      );
 
   // Getters
   bool get initialized => _initialized;
+  bool get isPhoneOffline => _isPhoneOffline;
+  bool get isDummyTestMode => false;
+  bool isDummyDevice(String deviceId) => false;
+  bool get firebaseEnabled => _firebaseEnabled;
+  String get firebaseUrl => _firebaseUrl;
+  String get firebaseAuth => _firebaseAuth;
+  String get mlServerUrl => _mlServerUrl;
+  bool get firebaseConnected => _firebaseConnected;
+  String get firebaseStatusMessage => _firebaseStatusMessage;
+  DateTime? get lastFirebaseSync => _lastFirebaseSync;
+  bool get loadingCloudHistory => _loadingCloudHistory;
   List<AppUser> get users => List.unmodifiable(_users);
   List<IoTDevice> get devices => List.unmodifiable(_devices);
   List<SensorReading> get readings => List.unmodifiable(_readings);
@@ -121,13 +193,64 @@ class AppState extends ChangeNotifier {
       _seedDefaults();
     }
     _initialized = true;
+    if (!disableDiskPersistenceForTests) {
+      _startConnectivityMonitor();
+      unawaited(LocalNotificationService.requestPermission());
+      unawaited(syncBackgroundNotifications());
+      if (_firebaseEnabled) {
+        _startFirebasePolling();
+        unawaited(
+          LocalNotificationService.startBackgroundMonitor(
+            firebaseUrl: _firebaseUrl,
+            firebaseAuth: _firebaseAuth,
+          ),
+        );
+      }
+    }
     notifyListeners();
   }
 
   void _seedDefaults() {
+    if (disableDiskPersistenceForTests) {
+      _seedTestFixtures();
+      return;
+    }
+
+    _users = [
+      const AppUser(
+        id: 1,
+        name: 'Pemilik Kalta Farm',
+        username: 'owner',
+        role: UserRole.owner,
+        active: true,
+        phone: '',
+        password: 'owner123',
+      ),
+      const AppUser(
+        id: 2,
+        name: 'Petani Kalta Farm',
+        username: 'petani',
+        role: UserRole.petani,
+        active: true,
+        phone: '',
+        password: 'petani123',
+      ),
+    ];
+
+    _devices = [];
+    _selectedDeviceId = '';
+    _readings = [];
+    _logs = [];
+    _notifications = [];
+    _commandSequence = 0;
+    _nextNotificationId = 1;
+    _currentUserId = null;
+  }
+
+  void _seedTestFixtures() {
     final now = DateTime.now();
-    _users = const [
-      AppUser(
+    _users = [
+      const AppUser(
         id: 1,
         name: 'Pemilik Kalta Farm',
         username: 'owner',
@@ -136,7 +259,7 @@ class AppState extends ChangeNotifier {
         phone: '0812 3456 7890',
         password: 'owner123',
       ),
-      AppUser(
+      const AppUser(
         id: 2,
         name: 'Petani Kalta Farm',
         username: 'petani',
@@ -145,7 +268,7 @@ class AppState extends ChangeNotifier {
         phone: '0813 9876 5432',
         password: 'petani123',
       ),
-      AppUser(
+      const AppUser(
         id: 3,
         name: 'Dewi Lestari',
         username: 'dewi',
@@ -154,7 +277,7 @@ class AppState extends ChangeNotifier {
         phone: '0812 1111 2222',
         password: 'demo12345',
       ),
-      AppUser(
+      const AppUser(
         id: 4,
         name: 'Ahmad Fauzi',
         username: 'ahmad',
@@ -332,6 +455,26 @@ class AppState extends ChangeNotifier {
     _commandSequence = (data['commandSequence'] as num?)?.toInt() ?? 0;
     _nextNotificationId = (data['nextNotificationId'] as num?)?.toInt() ?? 10;
     _currentUserId = (data['currentUserId'] as num?)?.toInt();
+    _firebaseEnabled = data['firebaseEnabled'] as bool? ??
+        FirebaseConfig.isConfiguredUrl(FirebaseConfig.defaultDatabaseUrl);
+    _firebaseUrl =
+        (data['firebaseUrl'] as String?) ?? FirebaseConfig.defaultDatabaseUrl;
+    _firebaseAuth =
+        (data['firebaseAuth'] as String?) ?? FirebaseConfig.defaultAuthToken;
+    _mlServerUrl =
+        (data['mlServerUrl'] as String?) ?? 'http://192.168.1.100:8000';
+
+    if (!disableDiskPersistenceForTests) {
+      _devices.removeWhere((d) => _legacyDummyDeviceIds.contains(d.id));
+      _readings.removeWhere((r) => _legacyDummyDeviceIds.contains(r.deviceId));
+      _notifications.removeWhere(
+        (n) => _legacyDummyDeviceIds.contains(n.deviceId),
+      );
+      _logs.removeWhere((l) => _legacyDummyDeviceIds.contains(l.deviceId));
+      if (!_devices.any((d) => d.id == _selectedDeviceId)) {
+        _selectedDeviceId = _devices.isNotEmpty ? _devices.first.id : '';
+      }
+    }
 
     if (_users.isEmpty) {
       _seedDefaults();
@@ -349,18 +492,22 @@ class AppState extends ChangeNotifier {
       final payload = jsonEncode({
         'users': _users.map((e) => e.toJson()).toList(),
         'devices': _devices.map((e) => e.toJson()).toList(),
-        'readings': _readings.length > 360
+        'readings': _readings.length > 150
             ? _readings
-                .sublist(_readings.length - 360)
+                .sublist(_readings.length - 150)
                 .map((e) => e.toJson())
                 .toList()
             : _readings.map((e) => e.toJson()).toList(),
-        'notifications': _notifications.map((e) => e.toJson()).toList(),
-        'logs': _logs.take(150).map((e) => e.toJson()).toList(),
+        'notifications': _notifications.take(50).map((e) => e.toJson()).toList(),
+        'logs': _logs.take(100).map((e) => e.toJson()).toList(),
         'selectedDeviceId': _selectedDeviceId,
         'commandSequence': _commandSequence,
         'nextNotificationId': _nextNotificationId,
         'currentUserId': _currentUserId,
+        'firebaseEnabled': _firebaseEnabled,
+        'firebaseUrl': _firebaseUrl,
+        'firebaseAuth': _firebaseAuth,
+        'mlServerUrl': _mlServerUrl,
       });
       await _stateFile.writeAsString(payload, flush: true);
     } catch (_) {
@@ -402,10 +549,11 @@ class AppState extends ChangeNotifier {
     required NotificationType type,
     required NotificationSeverity severity,
   }) {
+    final id = ++_nextNotificationId;
     _notifications.insert(
       0,
       AppNotification(
-        id: ++_nextNotificationId,
+        id: id,
         deviceId: deviceId,
         title: title,
         text: text,
@@ -415,6 +563,62 @@ class AppState extends ChangeNotifier {
         severity: severity,
       ),
     );
+    if (!disableDiskPersistenceForTests) {
+      unawaited(
+        LocalNotificationService.showNotification(
+          id: id,
+          title: title,
+          body: text,
+          isCritical: severity == NotificationSeverity.critical,
+        ),
+      );
+    }
+  }
+
+  /// Sinkronisasi antrean notifikasi yang muncul saat aplikasi tertutup/background.
+  Future<void> syncBackgroundNotifications() async {
+    if (disableDiskPersistenceForTests) return;
+    final items = await LocalNotificationService.drainBackgroundNotifications();
+    if (items.isEmpty) return;
+
+    for (final item in items) {
+      final deviceId = (item['deviceId'] as String?) ?? '';
+      final title = (item['title'] as String?) ?? 'Peringatan Kalta Dose';
+      final text = (item['text'] as String?) ?? '';
+      final typeCode = (item['type'] as String?) ?? 'sensor';
+      final sevCode = (item['severity'] as String?) ?? 'warning';
+      final timeMs = (item['timeMs'] as num?)?.toInt();
+      final time = timeMs != null && timeMs > 1700000000000
+          ? DateTime.fromMillisecondsSinceEpoch(timeMs)
+          : DateTime.now();
+
+      final type = typeCode == 'offline'
+          ? NotificationType.offline
+          : NotificationType.sensor;
+      final severity = NotificationSeverityExt.fromCode(sevCode);
+
+      _notifications.insert(
+        0,
+        AppNotification(
+          id: ++_nextNotificationId,
+          deviceId: deviceId,
+          title: title,
+          text: text,
+          time: time,
+          read: false,
+          type: type,
+          severity: severity,
+        ),
+      );
+    }
+    _notifications.sort((a, b) => b.time.compareTo(a.time));
+    await _persist();
+    notifyListeners();
+  }
+
+  bool _isValidPhone(String phone) {
+    final digits = phone.replaceAll(RegExp(r'[\s-]+'), '');
+    return RegExp(r'^(08|62)[0-9]{8,13}$').hasMatch(digits);
   }
 
   void _replaceDevice(IoTDevice updated) {
@@ -470,6 +674,7 @@ class AppState extends ChangeNotifier {
     }
     _currentUserId = user.id;
     _sessionExpiredBanner = null;
+    _record('Profil', 'Login ke aplikasi (${user.role.label})', '—');
     _resetInactivityTimer();
     _persist();
     notifyListeners();
@@ -479,6 +684,9 @@ class AppState extends ChangeNotifier {
   void logout() {
     _inactivityTimer?.cancel();
     stopLiveSimulation();
+    if (currentUser != null) {
+      _record('Profil', 'Logout dari aplikasi', '—');
+    }
     _currentUserId = null;
     // Note per SKPL KF-12 & B06: logout does NOT cancel device maintenance locks!
     _persist();
@@ -566,9 +774,20 @@ class AppState extends ChangeNotifier {
       _selectedDeviceId = newDevice.id;
     }
     _record('Perangkat', 'Menambahkan perangkat $cleanName', newDevice.id);
+    if (_firebaseEnabled) {
+      unawaited(_rtdb.pushDeviceInfo(newDevice));
+      unawaited(_rtdb.pushConfig(
+        device: newDevice,
+        manualDurationSec: _manualDurationSeconds,
+      ));
+    }
     _persist();
     notifyListeners();
-    return const ActionResult.ok('Perangkat simulasi disimpan');
+    return ActionResult.ok(
+      _firebaseEnabled
+          ? 'Perangkat disimpan & disinkronkan ke Firebase'
+          : 'Perangkat simulasi disimpan',
+    );
   }
 
   ActionResult updateDevice({
@@ -599,9 +818,16 @@ class AppState extends ChangeNotifier {
     );
     _replaceDevice(updated);
     _record('Perangkat', 'Memperbarui informasi ${updated.name}', updated.id);
+    if (_firebaseEnabled) {
+      unawaited(_rtdb.pushDeviceInfo(updated));
+    }
     _persist();
     notifyListeners();
-    return const ActionResult.ok('Perangkat simulasi disimpan');
+    return ActionResult.ok(
+      _firebaseEnabled
+          ? 'Perangkat diperbarui di Firebase'
+          : 'Perangkat simulasi disimpan',
+    );
   }
 
   ActionResult deleteDevice(String id) {
@@ -623,6 +849,9 @@ class AppState extends ChangeNotifier {
     _notifications.removeWhere((n) => n.deviceId == id);
     if (_selectedDeviceId == id) {
       _selectedDeviceId = _devices.isNotEmpty ? _devices.first.id : '';
+    }
+    if (_firebaseEnabled) {
+      unawaited(_rtdb.deleteDevice(id));
     }
     _persist();
     notifyListeners();
@@ -679,6 +908,9 @@ class AppState extends ChangeNotifier {
     }
 
     _replaceDevice(updated);
+    if (_firebaseEnabled && isDummyDevice(updated.id)) {
+      unawaited(_rtdb.pushTelemetry(updated));
+    }
     _record(
       'Perangkat',
       'Koneksi disimulasikan ${nextOnline ? 'online' : 'offline'}',
@@ -691,7 +923,8 @@ class AppState extends ChangeNotifier {
 
   // KF-05: Mode & Actuator Controls
   void setManualDurationSeconds(int seconds) {
-    _manualDurationSeconds = seconds;
+    _manualDurationSeconds = seconds.clamp(1, 60);
+    _persist();
     notifyListeners();
   }
 
@@ -718,14 +951,29 @@ class AppState extends ChangeNotifier {
           'ACK ESP (${AppFormatters.timeHm(DateTime.now())}): Mode ${nextMode.label} aktif, seluruh aktuator dimatikan.',
     );
     _replaceDevice(updated);
+    _localControlHoldUntil[updated.id] =
+        DateTime.now().add(const Duration(seconds: 4));
     _record(
       'Mode',
       'Mode ${nextMode == DeviceMode.auto ? 'otomatis' : 'manual'} diaktifkan',
       updated.id,
     );
+    if (_firebaseEnabled) {
+      unawaited(_rtdb.pushConfig(
+        device: updated,
+        manualDurationSec: _manualDurationSeconds,
+      ));
+      if (isDummyDevice(updated.id)) {
+        unawaited(_rtdb.pushTelemetry(updated));
+      }
+    }
     _persist();
     notifyListeners();
-    return const ActionResult.ok('Mode diperbarui dalam simulasi');
+    return ActionResult.ok(
+      _firebaseEnabled
+          ? 'Perintah mode dikirim ke ESP32-S3 via Firebase'
+          : 'Mode diperbarui dalam simulasi',
+    );
   }
 
   ActionResult toggleActuator(String id, int index) {
@@ -741,16 +989,26 @@ class AppState extends ChangeNotifier {
         'Perangkat sedang dalam mode perawatan. Kontrol manual dikunci.',
       );
     }
-    if (dev.mode != DeviceMode.manual) {
-      return const ActionResult.err(
-        'Kontrol manual dikunci saat mode otomatis. Pilih mode Manual terlebih dahulu.',
-      );
-    }
     if (index < 0 || index >= 4) {
       return const ActionResult.err('Aktuator tidak valid.');
     }
+    final isAutoFillOverride = dev.mode == DeviceMode.auto && index == 2;
+    final isAutoDistOverride = dev.mode == DeviceMode.auto && index == 3;
+    if (dev.mode != DeviceMode.manual &&
+        !isAutoFillOverride &&
+        !isAutoDistOverride) {
+      return const ActionResult.err(
+        'Kontrol manual Pompa A & B dikunci saat mode otomatis. Pilih mode Manual terlebih dahulu.',
+      );
+    }
 
     final turningOn = !dev.actuators[index];
+    // Saat mode AUTO dan air habis, interlock tetap membuka solenoid pengisian
+    if (isAutoFillOverride && !turningOn && dev.isWaterLow) {
+      return const ActionResult.err(
+        'Air tandon sedang habis; solenoid pengisian tetap dibuka otomatis oleh interlock.',
+      );
+    }
     // Water-level safety interlock (DPPL KF-05): block Pompa A/B & Solenoid distribusi if water low
     if (turningOn && dev.isWaterLow && index != 2) {
       return const ActionResult.err(
@@ -760,26 +1018,54 @@ class AppState extends ChangeNotifier {
 
     final nextActuators = List<bool>.from(dev.actuators);
     nextActuators[index] = turningOn;
+    if (isAutoFillOverride && turningOn) {
+      nextActuators[0] = false;
+      nextActuators[1] = false;
+    }
     final verb = index < 2
         ? (turningOn ? 'dinyalakan' : 'dimatikan')
         : (turningOn ? 'dibuka' : 'ditutup');
-    final durationHint =
-        turningOn ? ' (batas aman ${_manualDurationSeconds}d)' : '';
+    final suffix = isAutoFillOverride
+        ? (turningOn ? ' (override mode otomatis)' : ' (kembali otomatis)')
+        : (isAutoDistOverride ? ' (mode otomatis)' : '');
 
     final updated = dev.copyWith(
       actuators: nextActuators,
       lastAckText:
-          'ACK ESP (${AppFormatters.timeHm(DateTime.now())}): ${IoTDevice.actuatorNames[index]} $verb$durationHint.',
+          'ACK ESP (${AppFormatters.timeHm(DateTime.now())}): ${IoTDevice.actuatorNames[index]} $verb$suffix.',
     );
     _replaceDevice(updated);
+    _localControlHoldUntil[updated.id] =
+        DateTime.now().add(const Duration(seconds: 4));
     _record(
       'Kontrol',
-      '${IoTDevice.actuatorNames[index]} $verb$durationHint',
+      '${IoTDevice.actuatorNames[index]} $verb$suffix',
       updated.id,
     );
+    if (_firebaseEnabled) {
+      final seq = ++_commandSequence;
+      unawaited(_rtdb.pushManualCommand(
+        deviceId: updated.id,
+        actuators: nextActuators,
+        seq: seq,
+        durationSec: 0,
+        type: isAutoFillOverride
+            ? 'manual_fill_override'
+            : (isAutoDistOverride
+                ? 'manual_dist_override'
+                : 'manual_actuator'),
+      ));
+      if (isDummyDevice(updated.id)) {
+        unawaited(_rtdb.pushTelemetry(updated));
+      }
+    }
     _persist();
     notifyListeners();
-    return const ActionResult.ok('Status aktuator simulasi diperbarui');
+    return ActionResult.ok(
+      _firebaseEnabled
+          ? 'Perintah aktuator dikirim ke ESP32-S3 via Firebase'
+          : 'Status aktuator simulasi diperbarui',
+    );
   }
 
   // KF-06: Thresholds / Setpoints
@@ -824,17 +1110,47 @@ class AppState extends ChangeNotifier {
         'Periksa level air: batas pengisian harus lebih rendah dari batas berhenti mengisi (0–100%).',
       );
     }
+    if (limits.dosingPulseSec < 1 || limits.dosingPulseSec > 60) {
+      return const ActionResult.err(
+        'Durasi pulse nutrisi A & B harus antara 1 sampai 60 detik.',
+      );
+    }
+    if (limits.dosingGapSec < 0 || limits.dosingGapSec > 60) {
+      return const ActionResult.err(
+        'Jeda antara nutrisi A dan B harus antara 0 sampai 60 detik.',
+      );
+    }
+    if (limits.dilutePulseSec < 1 || limits.dilutePulseSec > 120) {
+      return const ActionResult.err(
+        'Durasi pulse pengenceran air harus antara 1 sampai 120 detik.',
+      );
+    }
+    if (limits.mixingWaitSec < 5 || limits.mixingWaitSec > 600) {
+      return const ActionResult.err(
+        'Jeda pengadukan harus antara 5 sampai 600 detik.',
+      );
+    }
 
     final updated = dev.copyWith(limits: limits);
     _replaceDevice(updated);
     _record(
       'Ambang batas',
-      'Mengubah pengaturan sensor; target nutrisi ${AppFormatters.integer(limits.targetPpm)} ppm',
+      'Mengubah pengaturan sensor; target ${AppFormatters.integer(limits.targetPpm)} ppm, pulse A/B ${limits.dosingPulseSec} dtk, encer ${limits.dilutePulseSec} dtk, aduk ${limits.mixingWaitSec} dtk',
       updated.id,
     );
+    if (_firebaseEnabled) {
+      unawaited(_rtdb.pushConfig(
+        device: updated,
+        manualDurationSec: _manualDurationSeconds,
+      ));
+    }
     _persist();
     notifyListeners();
-    return const ActionResult.ok('Pengaturan simulasi disimpan');
+    return ActionResult.ok(
+      _firebaseEnabled
+          ? 'Ambang batas dikirim ke ESP32-S3 via Firebase'
+          : 'Pengaturan simulasi disimpan',
+    );
   }
 
   // KF-07 & KF-08: Maintenance & TDS Calibration
@@ -854,7 +1170,24 @@ class AppState extends ChangeNotifier {
       calibration: dev.calibration.copyWith(clearResult: true),
     );
     _replaceDevice(updated);
-    _record('Kalibrasi', 'Memulai perawatan perangkat (simulasi)', updated.id);
+    _localControlHoldUntil[updated.id] =
+        DateTime.now().add(const Duration(seconds: 4));
+    _record(
+      'Kalibrasi',
+      _firebaseEnabled
+          ? 'Memulai perawatan perangkat (Firebase)'
+          : 'Memulai perawatan perangkat (simulasi)',
+      updated.id,
+    );
+    if (_firebaseEnabled) {
+      unawaited(_rtdb.pushConfig(
+        device: updated,
+        manualDurationSec: _manualDurationSeconds,
+      ));
+      if (isDummyDevice(updated.id)) {
+        unawaited(_rtdb.pushTelemetry(updated));
+      }
+    }
     _persist();
     notifyListeners();
     return const ActionResult.ok('Mode perawatan aktif; seluruh aktuator dimatikan');
@@ -888,11 +1221,24 @@ class AppState extends ChangeNotifier {
       actuators: const [false, false, false, false],
     );
     _replaceDevice(updated);
+    _localControlHoldUntil[updated.id] =
+        DateTime.now().add(const Duration(seconds: 4));
     _record(
       'Kalibrasi',
-      'Menyelesaikan perawatan; kembali ke mode manual aman (simulasi)',
+      _firebaseEnabled
+          ? 'Menyelesaikan perawatan; kembali ke mode manual aman'
+          : 'Menyelesaikan perawatan; kembali ke mode manual aman (simulasi)',
       updated.id,
     );
+    if (_firebaseEnabled) {
+      unawaited(_rtdb.pushConfig(
+        device: updated,
+        manualDurationSec: _manualDurationSeconds,
+      ));
+      if (isDummyDevice(updated.id)) {
+        unawaited(_rtdb.pushTelemetry(updated));
+      }
+    }
     _persist();
     notifyListeners();
     return const ActionResult.ok(
@@ -969,7 +1315,7 @@ class AppState extends ChangeNotifier {
     );
     _persist();
     notifyListeners();
-    return const ActionResult.ok('Pembacaan kalibrasi simulasi siap dikirim');
+    return const ActionResult.ok('Pembacaan kalibrasi siap dikirim');
   }
 
   ActionResult discardCalibrationDraft(String deviceId) {
@@ -1035,6 +1381,23 @@ class AppState extends ChangeNotifier {
         ),
       ),
     );
+    if (_firebaseEnabled) {
+      unawaited(_rtdb.pushCalibration(
+        deviceId: dev.id,
+        requestId: reqId,
+        factor: draft.value.factor,
+        reference: draft.value.reference,
+        scale: draft.value.scale,
+      ));
+    }
+    if (isDummyDevice(dev.id)) {
+      Timer(const Duration(milliseconds: 1200), () {
+        final cur = deviceById(dev.id);
+        if (cur?.calibration.pending?.requestId == reqId) {
+          settleCalibration(dev.id, 'ack');
+        }
+      });
+    }
     _persist();
     notifyListeners();
     return ActionResult.ok('Perintah $reqId dikirim; menunggu konfirmasi ESP');
@@ -1060,11 +1423,11 @@ class AppState extends ChangeNotifier {
     final (status, note) = switch (outcome) {
       'ack' => (
           'Tersimpan',
-          'ESP simulasi mengonfirmasi penyimpanan ke NVS. Lakukan verifikasi sebelum keluar dari perawatan.',
+          'ESP32-S3 mengonfirmasi penyimpanan ke NVS. Lakukan verifikasi sebelum keluar dari perawatan.',
         ),
       'reject' => (
           'Ditolak',
-          'ESP simulasi menolak penyimpanan; parameter lama dipertahankan.',
+          'ESP32-S3 menolak penyimpanan; parameter lama dipertahankan.',
         ),
       _ => (
           'Timeout',
@@ -1104,7 +1467,7 @@ class AppState extends ChangeNotifier {
     );
     _record(
       'Kalibrasi',
-      'Sensor TDS: ${status.toLowerCase()} (simulasi)',
+      'Sensor TDS: ${status.toLowerCase()}',
       dev.id,
     );
     _persist();
@@ -1142,35 +1505,309 @@ class AppState extends ChangeNotifier {
     );
     _record(
       'Kalibrasi',
-      'Verifikasi Sensor TDS ${passed ? 'lulus' : 'gagal'} (simulasi)',
+      'Verifikasi Sensor TDS ${passed ? 'lulus' : 'gagal'}',
       dev.id,
     );
     _persist();
     notifyListeners();
     return ActionResult.ok(
       passed
-          ? 'Verifikasi lulus simulasi'
+          ? 'Verifikasi kalibrasi lulus'
           : 'Verifikasi gagal. Lakukan kalibrasi ulang.',
     );
   }
 
-  // KF-09: History Filtering & Logging
+  // KF-09: History Filtering, 30-Day Cloud Archive, Retention Alerts & Logging
+  static final RegExp _isoDatePattern = RegExp(r'^\d{4}-\d{2}-\d{2}$');
+
+  DateTime? _parseIsoDate(String raw) {
+    if (!_isoDatePattern.hasMatch(raw)) return null;
+    final parts = raw.split('-');
+    final y = int.tryParse(parts[0]);
+    final m = int.tryParse(parts[1]);
+    final d = int.tryParse(parts[2]);
+    if (y == null || m == null || d == null) return null;
+    return DateTime(y, m, d);
+  }
+
+  List<String> historyDatesFor(String deviceId) =>
+      List.unmodifiable(_historyDatesByDevice[deviceId] ?? const []);
+
+  HistoryRetentionStatus? retentionStatusFor(String deviceId) {
+    final dev = deviceById(deviceId);
+    if (dev == null) return null;
+
+    final uniqueDates = <String>{};
+    DateTime? oldest;
+
+    void considerDate(DateTime dt) {
+      final d = DateTime(dt.year, dt.month, dt.day);
+      final iso = AppFormatters.dateIso(d);
+      uniqueDates.add(iso);
+      if (oldest == null || d.isBefore(oldest!)) {
+        oldest = d;
+      }
+    }
+
+    final cloudDates = _historyDatesByDevice[deviceId];
+    if (cloudDates != null) {
+      for (final raw in cloudDates) {
+        final parsed = _parseIsoDate(raw);
+        if (parsed != null) considerDate(parsed);
+      }
+    }
+    for (final r in _readings) {
+      if (r.deviceId == deviceId) {
+        considerDate(r.time);
+      }
+    }
+
+    if (oldest == null) return null;
+
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final rawSpan = today.difference(oldest!).inDays + 1;
+    final spanDays = rawSpan < 1 ? 1 : rawSpan;
+    final daysRemaining =
+        (historyRetentionDays - spanDays).clamp(0, historyRetentionDays);
+
+    return HistoryRetentionStatus(
+      deviceId: dev.id,
+      deviceName: dev.name,
+      oldestDate: oldest!,
+      spanDays: spanDays,
+      storedDaysCount: uniqueDates.length,
+      daysRemaining: daysRemaining,
+    );
+  }
+
+  HistoryRetentionStatus? get activeRetentionAlert {
+    HistoryRetentionStatus? best;
+    for (final d in _devices) {
+      final st = retentionStatusFor(d.id);
+      if (st == null || !st.isNearLimit) continue;
+      if (best == null ||
+          st.spanDays > best.spanDays ||
+          (st.spanDays == best.spanDays && d.id == _selectedDeviceId)) {
+        best = st;
+      }
+    }
+    return best;
+  }
+
+  bool get shouldShowRetentionPopup {
+    final alert = activeRetentionAlert;
+    return alert != null && _dismissedRetentionAlertKey != alert.alertKey;
+  }
+
+  void dismissRetentionAlert() {
+    final alert = activeRetentionAlert;
+    if (alert == null) return;
+    _dismissedRetentionAlertKey = alert.alertKey;
+    notifyListeners();
+  }
+
+  void checkHistoryRetentionAlerts({bool notify = true}) {
+    final now = DateTime.now();
+    final todayStamp = '${now.year}-${now.month}-${now.day}';
+    bool pushed = false;
+
+    for (final d in _devices) {
+      final st = retentionStatusFor(d.id);
+      if (st == null || !st.isNearLimit) continue;
+      final dedupeKey = '${d.id}-$todayStamp';
+      if (_notifiedRetentionKeys.contains(dedupeKey)) continue;
+      _notifiedRetentionKeys.add(dedupeKey);
+
+      final title = st.isAtLimit
+          ? 'Data riwayat mencapai batas 30 hari'
+          : 'Data riwayat mendekati 30 hari (${st.spanDays}/30 hari)';
+      final text = st.isAtLimit
+          ? '${d.name}: Arsip data sejak ${AppFormatters.dateIso(st.oldestDate)} sudah mencapai ${st.spanDays} hari. Data terlama akan terhapus otomatis. Segera unduh backup CSV di menu Riwayat.'
+          : '${d.name}: Arsip data sejak ${AppFormatters.dateIso(st.oldestDate)} sudah berumur ${st.spanDays} hari (sisa ${st.daysRemaining} hari sebelum terhapus otomatis). Segera unduh CSV di menu Riwayat.';
+
+      _pushNotification(
+        deviceId: d.id,
+        title: title,
+        text: text,
+        type: NotificationType.sensor,
+        severity: st.daysRemaining <= 1
+            ? NotificationSeverity.critical
+            : NotificationSeverity.warning,
+      );
+      pushed = true;
+    }
+
+    if (pushed && notify) {
+      _persist();
+      notifyListeners();
+    }
+  }
+
+  /// Menambahkan pembacaan (misal untuk pengujian retensi 30 hari) lalu mengecek alert.
+  void seedReadingsForTest(List<SensorReading> items) {
+    _readings.addAll(items);
+    _readings.sort((a, b) => a.time.compareTo(b.time));
+    checkHistoryRetentionAlerts(notify: false);
+    notifyListeners();
+  }
+
+  Future<void> refreshHistoryDatesFromFirebase({bool force = false}) async {
+    if (!_firebaseEnabled || _devices.isEmpty) return;
+    final now = DateTime.now();
+    if (!force &&
+        _lastHistoryDatesCheck != null &&
+        now.difference(_lastHistoryDatesCheck!).inSeconds < 60) {
+      return;
+    }
+    _lastHistoryDatesCheck = now;
+
+    final today = DateTime(now.year, now.month, now.day);
+    final devList = List<IoTDevice>.from(_devices);
+    await Future.wait(devList.map((dev) async {
+      final resp = await _rtdb.fetchDeviceHistoryDates(dev.id);
+      if (!resp.ok || resp.data is! Map<String, dynamic>) return;
+      final map = resp.data as Map<String, dynamic>;
+      final validDates = <String>[];
+      for (final key in map.keys) {
+        final dt = _parseIsoDate(key);
+        if (dt == null) continue;
+        final ageDays = today.difference(dt).inDays;
+        if (ageDays > historyRetentionDays) {
+          unawaited(_rtdb.deleteDeviceHistoryDate(dev.id, key));
+        } else {
+          validDates.add(key);
+        }
+      }
+      validDates.sort();
+      _historyDatesByDevice[dev.id] = validDates;
+    }));
+
+    checkHistoryRetentionAlerts(notify: false);
+  }
+
+  Future<void> loadHistoryFromFirebase({
+    String deviceFilter = 'all',
+    String range = 'month',
+    DateTime? dateFrom,
+    DateTime? dateTo,
+  }) async {
+    if (!_firebaseEnabled || _loadingCloudHistory) {
+      checkHistoryRetentionAlerts();
+      return;
+    }
+    _loadingCloudHistory = true;
+    notifyListeners();
+
+    try {
+      await refreshHistoryDatesFromFirebase(force: true);
+      final now = DateTime.now();
+      final today = DateTime(now.year, now.month, now.day);
+
+      final DateTime startDay = dateFrom != null
+          ? DateTime(dateFrom.year, dateFrom.month, dateFrom.day)
+          : switch (range) {
+              'day' => today.subtract(const Duration(days: 1)),
+              'three' => today.subtract(const Duration(days: 3)),
+              'week' => today.subtract(const Duration(days: 7)),
+              _ => today.subtract(const Duration(days: historyRetentionDays)),
+            };
+      final DateTime endDay = dateTo != null
+          ? DateTime(dateTo.year, dateTo.month, dateTo.day)
+          : today;
+
+      final targetIds = deviceFilter == 'all'
+          ? _devices.map((d) => d.id).toList()
+          : [deviceFilter];
+
+      final existingByKey = <String, SensorReading>{
+        for (final r in _readings)
+          '${r.deviceId}:${r.time.millisecondsSinceEpoch}': r,
+      };
+
+      for (final devId in targetIds) {
+        final storedDates = _historyDatesByDevice[devId] ?? const <String>[];
+        final datesToFetch = storedDates.where((iso) {
+          final dt = _parseIsoDate(iso);
+          if (dt == null) return false;
+          return !dt.isBefore(startDay) && !dt.isAfter(endDay);
+        }).toList();
+
+        // Ambil dalam batch 6 tanggal agar koneksi stabil & cepat
+        for (int i = 0; i < datesToFetch.length; i += 6) {
+          final batch = datesToFetch.sublist(
+            i,
+            (i + 6 > datesToFetch.length) ? datesToFetch.length : i + 6,
+          );
+          final responses = await Future.wait(
+            batch.map((iso) => _rtdb.fetchDeviceHistoryByDate(devId, iso)),
+          );
+          for (final resp in responses) {
+            if (!resp.ok || resp.data is! Map<String, dynamic>) continue;
+            final dayMap = resp.data as Map<String, dynamic>;
+            for (final entry in dayMap.values) {
+              if (entry is! Map<String, dynamic>) continue;
+              final timeMs = (entry['timeMs'] as num?)?.toInt();
+              if (timeMs == null || timeMs <= 0) continue;
+              final ppm = (entry['ppm'] as num?)?.toInt() ?? 0;
+              final temp = (entry['temp'] as num?)?.toDouble() ?? 0.0;
+              final rawWater = (entry['water'] as num?)?.toInt() ?? 100;
+              final water = rawWater < 50 ? 0 : 100;
+              final reading = SensorReading(
+                deviceId: devId,
+                time: DateTime.fromMillisecondsSinceEpoch(timeMs),
+                ppm: ppm,
+                temp: temp,
+                water: water,
+              );
+              existingByKey['$devId:$timeMs'] = reading;
+            }
+          }
+        }
+      }
+
+      final merged = existingByKey.values.toList()
+        ..sort((a, b) => a.time.compareTo(b.time));
+      if (merged.length > _maxInMemoryReadings) {
+        _readings = merged.sublist(merged.length - _maxInMemoryReadings);
+      } else {
+        _readings = merged;
+      }
+      checkHistoryRetentionAlerts(notify: false);
+    } finally {
+      _loadingCloudHistory = false;
+      notifyListeners();
+    }
+  }
+
   List<SensorReading> filteredReadings({
     required String deviceFilter,
-    required String range, // day | three | all
+    required String range, // day | three | week | month | all
     DateTime? dateFrom,
     DateTime? dateTo,
   }) {
     final now = DateTime.now();
     return _readings.where((r) {
       if (deviceFilter != 'all' && r.deviceId != deviceFilter) return false;
-      if (range == 'day' &&
-          r.time.isBefore(now.subtract(const Duration(hours: 24)))) {
-        return false;
-      }
-      if (range == 'three' &&
-          r.time.isBefore(now.subtract(const Duration(hours: 72)))) {
-        return false;
+      if (dateFrom == null && dateTo == null) {
+        if (range == 'day' &&
+            r.time.isBefore(now.subtract(const Duration(hours: 24)))) {
+          return false;
+        }
+        if (range == 'three' &&
+            r.time.isBefore(now.subtract(const Duration(days: 3)))) {
+          return false;
+        }
+        if (range == 'week' &&
+            r.time.isBefore(now.subtract(const Duration(days: 7)))) {
+          return false;
+        }
+        if (range == 'month' &&
+            r.time.isBefore(
+              now.subtract(const Duration(days: historyRetentionDays)),
+            )) {
+          return false;
+        }
       }
       if (dateFrom != null) {
         final start = DateTime(dateFrom.year, dateFrom.month, dateFrom.day);
@@ -1198,8 +1835,172 @@ class AppState extends ChangeNotifier {
       'Mengunduh $formatLabel riwayat sensor ($rowCount baris)',
       deviceFilter == 'all' ? _selectedDeviceId : deviceFilter,
     );
+    final alert = activeRetentionAlert;
+    if (alert != null) {
+      _dismissedRetentionAlertKey = alert.alertKey;
+    }
     _persist();
     notifyListeners();
+  }
+
+  Future<ActionResult> deleteSingleSensorReading(SensorReading reading) async {
+    final removed = _readings.remove(reading);
+    if (!removed) {
+      final idx = _readings.indexWhere(
+        (r) =>
+            r.deviceId == reading.deviceId &&
+            r.time.millisecondsSinceEpoch ==
+                reading.time.millisecondsSinceEpoch,
+      );
+      if (idx == -1) {
+        return const ActionResult.err('Data riwayat tidak ditemukan.');
+      }
+      _readings.removeAt(idx);
+    }
+
+    if (_firebaseEnabled) {
+      final dateIso = AppFormatters.dateIso(reading.time);
+      unawaited(
+        _rtdb.deleteDeviceHistoryEntry(
+          reading.deviceId,
+          dateIso,
+          reading.time.millisecondsSinceEpoch,
+        ),
+      );
+    }
+
+    _record(
+      'Riwayat',
+      'Menghapus 1 data riwayat sensor (${AppFormatters.dateTimeShort(reading.time)})',
+      reading.deviceId,
+    );
+    await _persist();
+    notifyListeners();
+    return const ActionResult.ok('1 data riwayat sensor dihapus.');
+  }
+
+  Future<ActionResult> deleteSensorHistory({
+    required String deviceFilter,
+    required String range,
+    DateTime? dateFrom,
+    DateTime? dateTo,
+  }) async {
+    final targetRows = filteredReadings(
+      deviceFilter: deviceFilter,
+      range: range,
+      dateFrom: dateFrom,
+      dateTo: dateTo,
+    );
+    final isFullRange =
+        range == 'all' && dateFrom == null && dateTo == null;
+
+    if (targetRows.isEmpty && !isFullRange) {
+      return const ActionResult.err('Tidak ada data riwayat pada filter ini.');
+    }
+
+    final targetKeys = targetRows
+        .map((r) => '${r.deviceId}|${r.time.millisecondsSinceEpoch}')
+        .toSet();
+    final affectedDeviceIds = <String>{
+      ...targetRows.map((r) => r.deviceId),
+      if (isFullRange)
+        ...(deviceFilter == 'all'
+            ? _devices.map((d) => d.id)
+            : <String>[deviceFilter]),
+    };
+
+    final removedCount = targetRows.length;
+    _readings.removeWhere(
+      (r) => targetKeys.contains('${r.deviceId}|${r.time.millisecondsSinceEpoch}'),
+    );
+
+    if (_firebaseEnabled) {
+      if (isFullRange) {
+        for (final devId in affectedDeviceIds) {
+          _historyDatesByDevice.remove(devId);
+          unawaited(_rtdb.deleteDeviceHistoryAll(devId));
+        }
+      } else {
+        // Kelompokkan penghapusan cloud per perangkat & tanggal
+        final byDevDate = <String, Set<int>>{};
+        for (final r in targetRows) {
+          final key = '${r.deviceId}|${AppFormatters.dateIso(r.time)}';
+          byDevDate.putIfAbsent(key, () => <int>{}).add(
+                r.time.millisecondsSinceEpoch,
+              );
+        }
+        for (final entry in byDevDate.entries) {
+          final parts = entry.key.split('|');
+          final devId = parts[0];
+          final dateIso = parts[1];
+          final stillHasDateLocally = _readings.any(
+            (r) =>
+                r.deviceId == devId &&
+                AppFormatters.dateIso(r.time) == dateIso,
+          );
+          if (!stillHasDateLocally) {
+            _historyDatesByDevice[devId]?.remove(dateIso);
+            unawaited(_rtdb.deleteDeviceHistoryDate(devId, dateIso));
+          } else {
+            for (final ts in entry.value) {
+              unawaited(_rtdb.deleteDeviceHistoryEntry(devId, dateIso, ts));
+            }
+          }
+        }
+      }
+    } else if (isFullRange) {
+      for (final devId in affectedDeviceIds) {
+        _historyDatesByDevice.remove(devId);
+      }
+    }
+
+    final scopeLabel = deviceFilter == 'all'
+        ? 'semua perangkat'
+        : deviceNameById(deviceFilter);
+    _record(
+      'Riwayat',
+      isFullRange
+          ? 'Menghapus seluruh riwayat sensor ($scopeLabel, $removedCount data)'
+          : 'Menghapus $removedCount data riwayat sensor ($scopeLabel)',
+      deviceFilter == 'all' ? _selectedDeviceId : deviceFilter,
+    );
+    await _persist();
+    notifyListeners();
+    return ActionResult.ok(
+      removedCount > 0
+          ? '$removedCount data riwayat sensor berhasil dihapus.'
+          : 'Riwayat sensor berhasil dibersihkan.',
+    );
+  }
+
+  ActionResult clearActivityLogs({String category = 'Semua'}) {
+    final before = _logs.length;
+    if (category == 'Semua') {
+      _logs.clear();
+    } else {
+      _logs.removeWhere((l) => l.category == category);
+    }
+    final removed = before - _logs.length;
+    if (removed == 0) {
+      return const ActionResult.err('Tidak ada riwayat aktivitas untuk dihapus.');
+    }
+    _persist();
+    notifyListeners();
+    return ActionResult.ok(
+      category == 'Semua'
+          ? 'Seluruh riwayat aktivitas ($removed log) dihapus.'
+          : '$removed log kategori $category dihapus.',
+    );
+  }
+
+  ActionResult deleteSingleActivityLog(ActivityLog log) {
+    final removed = _logs.remove(log);
+    if (!removed) {
+      return const ActionResult.err('Log aktivitas tidak ditemukan.');
+    }
+    _persist();
+    notifyListeners();
+    return const ActionResult.ok('1 log aktivitas dihapus.');
   }
 
   // KF-10: Notifications
@@ -1232,6 +2033,11 @@ class AppState extends ChangeNotifier {
     if (cleanName.isEmpty || cleanPhone.isEmpty) {
       return const ActionResult.err('Nama dan nomor telepon tidak boleh kosong.');
     }
+    if (!_isValidPhone(cleanPhone)) {
+      return const ActionResult.err(
+        'Format nomor telepon tidak valid (diawali 08 atau 62, 10–15 digit).',
+      );
+    }
     if (!RegExp(r'^[a-zA-Z0-9_.-]{3,30}$').hasMatch(cleanUser)) {
       return const ActionResult.err(
         'Username harus 3–30 karakter (huruf, angka, titik, garis bawah, tanda hubung).',
@@ -1246,11 +2052,15 @@ class AppState extends ChangeNotifier {
     }
 
     final idx = _users.indexWhere((u) => u.id == user.id);
-    _users[idx] = user.copyWith(
+    final updated = user.copyWith(
       name: cleanName,
       username: cleanUser,
       phone: cleanPhone,
     );
+    _users[idx] = updated;
+    if (_firebaseEnabled) {
+      unawaited(_rtdb.pushUser(updated));
+    }
     _record('Profil', 'Memperbarui profil sendiri', '—');
     _persist();
     notifyListeners();
@@ -1267,8 +2077,8 @@ class AppState extends ChangeNotifier {
     if (currentPassword != user.password) {
       return const ActionResult.err('Password saat ini tidak sesuai.');
     }
-    if (newPassword.length < 8) {
-      return const ActionResult.err('Password baru minimal 8 karakter.');
+    if (newPassword.length < 6) {
+      return const ActionResult.err('Password baru minimal 6 karakter.');
     }
     if (newPassword != confirmPassword) {
       return const ActionResult.err('Konfirmasi password baru tidak sama.');
@@ -1279,7 +2089,11 @@ class AppState extends ChangeNotifier {
       );
     }
     final idx = _users.indexWhere((u) => u.id == user.id);
-    _users[idx] = user.copyWith(password: newPassword);
+    final updated = user.copyWith(password: newPassword);
+    _users[idx] = updated;
+    if (_firebaseEnabled) {
+      unawaited(_rtdb.pushUser(updated));
+    }
     _record('Profil', 'Mengubah password akun sendiri', '—');
     _persist();
     notifyListeners();
@@ -1303,6 +2117,11 @@ class AppState extends ChangeNotifier {
     if (cleanName.isEmpty || cleanPhone.isEmpty) {
       return const ActionResult.err('Nama dan nomor telepon tidak boleh kosong.');
     }
+    if (!_isValidPhone(cleanPhone)) {
+      return const ActionResult.err(
+        'Format nomor telepon tidak valid (diawali 08 atau 62, 10–15 digit).',
+      );
+    }
     if (!RegExp(r'^[a-zA-Z0-9_.-]{3,30}$').hasMatch(cleanUser)) {
       return const ActionResult.err(
         'Username harus 3–30 karakter (huruf, angka, titik, garis bawah, tanda hubung).',
@@ -1315,27 +2134,33 @@ class AppState extends ChangeNotifier {
         'Username sudah digunakan. Pilih username lain.',
       );
     }
-    if (password.length < 8) {
-      return const ActionResult.err('Password awal minimal 8 karakter.');
+    if (password.length < 6) {
+      return const ActionResult.err('Password awal minimal 6 karakter.');
     }
 
     final nextId =
         _users.isEmpty ? 1 : (_users.map((u) => u.id).reduce(math.max) + 1);
-    _users.add(
-      AppUser(
-        id: nextId,
-        name: cleanName,
-        username: cleanUser,
-        role: role,
-        active: active,
-        phone: cleanPhone,
-        password: password,
-      ),
+    final newUser = AppUser(
+      id: nextId,
+      name: cleanName,
+      username: cleanUser,
+      role: role,
+      active: active,
+      phone: cleanPhone,
+      password: password,
     );
+    _users.add(newUser);
+    if (_firebaseEnabled) {
+      unawaited(_rtdb.pushUser(newUser));
+    }
     _record('Pengguna', 'Menambahkan akun $cleanName', '—');
     _persist();
     notifyListeners();
-    return const ActionResult.ok('Data pengguna simulasi disimpan');
+    return ActionResult.ok(
+      _firebaseEnabled
+          ? 'Akun $cleanName disimpan ke Firebase'
+          : 'Data pengguna simulasi disimpan',
+    );
   }
 
   ActionResult updateUser({
@@ -1358,6 +2183,11 @@ class AppState extends ChangeNotifier {
     if (cleanName.isEmpty || cleanPhone.isEmpty) {
       return const ActionResult.err('Nama dan nomor telepon tidak boleh kosong.');
     }
+    if (!_isValidPhone(cleanPhone)) {
+      return const ActionResult.err(
+        'Format nomor telepon tidak valid (diawali 08 atau 62, 10–15 digit).',
+      );
+    }
     if (!RegExp(r'^[a-zA-Z0-9_.-]{3,30}$').hasMatch(cleanUser)) {
       return const ActionResult.err(
         'Username harus 3–30 karakter (huruf, angka, titik, garis bawah, tanda hubung).',
@@ -1376,20 +2206,28 @@ class AppState extends ChangeNotifier {
       );
     }
 
-    _users[idx] = existing.copyWith(
+    final updatedUser = existing.copyWith(
       name: cleanName,
       username: cleanUser,
       phone: cleanPhone,
       role: role,
       active: active,
     );
+    _users[idx] = updatedUser;
+    if (_firebaseEnabled) {
+      unawaited(_rtdb.pushUser(updatedUser));
+    }
     _record('Pengguna', 'Memperbarui akun $cleanName', '—');
     if (_currentUserId == id && !active) {
       _currentUserId = null;
     }
     _persist();
     notifyListeners();
-    return const ActionResult.ok('Data pengguna simulasi disimpan');
+    return ActionResult.ok(
+      _firebaseEnabled
+          ? 'Data pengguna diperbarui di Firebase'
+          : 'Data pengguna simulasi disimpan',
+    );
   }
 
   ActionResult deleteUser(int id) {
@@ -1402,6 +2240,9 @@ class AppState extends ChangeNotifier {
     }
     _record('Pengguna', 'Menghapus akun ${target.name}', '—');
     _users.removeAt(idx);
+    if (_firebaseEnabled) {
+      unawaited(_rtdb.deleteUser(id));
+    }
     if (_currentUserId == id) {
       _currentUserId = null;
     }
@@ -1494,6 +2335,16 @@ class AppState extends ChangeNotifier {
         type: NotificationType.sensor,
         severity: NotificationSeverity.critical,
       );
+    } else if (randomTemp < updated.limits.tempMin ||
+        randomTemp > updated.limits.tempMax) {
+      _pushNotification(
+        deviceId: updated.id,
+        title: 'Suhu larutan di luar ambang batas',
+        text:
+            '${updated.name}: Suhu ${AppFormatters.decimal(randomTemp)} °C berada di luar rentang ${AppFormatters.decimal(updated.limits.tempMin)}–${AppFormatters.decimal(updated.limits.tempMax)} °C.',
+        type: NotificationType.sensor,
+        severity: NotificationSeverity.warning,
+      );
     }
 
     _record(
@@ -1501,6 +2352,9 @@ class AppState extends ChangeNotifier {
       'Simulasi data dummy: ${AppFormatters.integer(randomPpm)} ppm, ${AppFormatters.decimal(randomTemp)} °C, ${updated.waterStatusLabel}',
       updated.id,
     );
+    if (_firebaseEnabled && isDummyDevice(updated.id)) {
+      unawaited(_rtdb.pushTelemetry(updated));
+    }
     _persist();
     notifyListeners();
     return ActionResult.ok(
@@ -1546,6 +2400,9 @@ class AppState extends ChangeNotifier {
       'Status level air disimulasikan menjadi ${updated.waterStatusLabel}',
       updated.id,
     );
+    if (_firebaseEnabled && isDummyDevice(updated.id)) {
+      unawaited(_rtdb.pushTelemetry(updated));
+    }
     _persist();
     notifyListeners();
     return ActionResult.ok('Status level air: ${updated.waterStatusLabel}');
@@ -1637,10 +2494,592 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  // =====================================================
+  // FIREBASE REALTIME DATABASE SYNC & WEB OTA LOGGING
+  // =====================================================
+  Future<ActionResult> configureFirebase({
+    required bool enabled,
+    required String url,
+    required String auth,
+  }) async {
+    if (isLoggedIn && !isOwner) {
+      return const ActionResult.err(
+        'Pengaturan integrasi Firebase hanya dapat diubah oleh Owner.',
+      );
+    }
+    final normalizedUrl = FirebaseConfig.normalizeUrl(url);
+    final trimmedAuth = auth.trim();
+
+    if (enabled && !FirebaseConfig.isConfiguredUrl(normalizedUrl)) {
+      return const ActionResult.err(
+        'URL Firebase Realtime Database tidak valid. Pastikan diawali https:// dan bukan URL contoh.',
+      );
+    }
+
+    _firebaseEnabled = enabled;
+    _firebaseUrl = normalizedUrl.isEmpty
+        ? FirebaseConfig.defaultDatabaseUrl
+        : normalizedUrl;
+    _firebaseAuth = trimmedAuth;
+
+    if (!_firebaseEnabled) {
+      _stopFirebasePolling();
+      if (!disableDiskPersistenceForTests) {
+        unawaited(LocalNotificationService.stopBackgroundMonitor());
+      }
+      _firebaseConnected = false;
+      _firebaseStatusMessage = 'Mode simulasi lokal';
+      await _persist();
+      notifyListeners();
+      return const ActionResult.ok(
+        'Sinkronisasi Firebase dimatikan. Aplikasi kembali ke mode simulasi lokal.',
+      );
+    }
+
+    stopLiveSimulation();
+    final test = await _rtdb.testConnection();
+    if (!test.ok) {
+      _firebaseConnected = false;
+      _firebaseStatusMessage = test.error;
+      _startFirebasePolling();
+      await _persist();
+      notifyListeners();
+      return ActionResult.err(
+        'Pengaturan disimpan, tetapi koneksi gagal: ${test.error}',
+      );
+    }
+
+    _firebaseConnected = true;
+    _firebaseStatusMessage = 'Terhubung ke Firebase Realtime Database';
+    _lastFirebaseSync = DateTime.now();
+    if (test.data is Map<String, dynamic>) {
+      _applyFirebaseDevicesSnapshot(test.data as Map<String, dynamic>);
+    }
+    _startFirebasePolling();
+    if (!disableDiskPersistenceForTests) {
+      unawaited(
+        LocalNotificationService.startBackgroundMonitor(
+          firebaseUrl: _firebaseUrl,
+          firebaseAuth: _firebaseAuth,
+        ),
+      );
+    }
+    _record('Sistem', 'Integrasi Firebase Realtime Database diaktifkan', '—');
+    await _persist();
+    notifyListeners();
+    return const ActionResult.ok(
+      'Berhasil terhubung ke Firebase Realtime Database!',
+    );
+  }
+
+  void _startFirebasePolling() {
+    _firebasePollTimer?.cancel();
+    _firebasePollTimer = Timer.periodic(
+      const Duration(seconds: 2),
+      (_) => _pollFirebaseOnce(),
+    );
+    unawaited(_pollFirebaseOnce());
+  }
+
+  void _stopFirebasePolling() {
+    _firebasePollTimer?.cancel();
+    _firebasePollTimer = null;
+  }
+
+  void _startConnectivityMonitor() {
+    _connectivityTimer?.cancel();
+    _connectivityTimer = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => unawaited(checkPhoneConnectivity()),
+    );
+    unawaited(checkPhoneConnectivity());
+  }
+
+  /// Mengecek apakah HP/perangkat sedang memiliki akses internet.
+  Future<bool> checkPhoneConnectivity() async {
+    if (disableDiskPersistenceForTests) return true;
+    bool onlineNow = false;
+    try {
+      final result = await InternetAddress.lookup('dns.google')
+          .timeout(const Duration(seconds: 3));
+      onlineNow = result.isNotEmpty && result.first.rawAddress.isNotEmpty;
+    } catch (_) {
+      onlineNow = false;
+    }
+    final nextOffline = !onlineNow;
+    if (_isPhoneOffline != nextOffline) {
+      _isPhoneOffline = nextOffline;
+      notifyListeners();
+    }
+    if (onlineNow && _firebaseEnabled) {
+      unawaited(_pollFirebaseOnce());
+    }
+    return onlineNow;
+  }
+
+  Future<void> _pollFirebaseOnce() async {
+    if (!_firebaseEnabled || _firebasePollingBusy) return;
+    _firebasePollingBusy = true;
+    try {
+      final resp = await _rtdb.fetchDevices();
+      if (!resp.ok) {
+        _firebaseConnected = false;
+        _firebaseStatusMessage = resp.error;
+        if (resp.statusCode == 0) {
+          // Tidak ada respons HTTP -> cek apakah HP offline
+          unawaited(checkPhoneConnectivity());
+        }
+        notifyListeners();
+        return;
+      }
+      if (_isPhoneOffline) {
+        _isPhoneOffline = false;
+      }
+      _firebaseConnected = true;
+      _firebaseStatusMessage = 'Tersinkronisasi dengan ESP32-S3';
+      _lastFirebaseSync = DateTime.now();
+      if (resp.data is Map<String, dynamic>) {
+        _applyFirebaseDevicesSnapshot(resp.data as Map<String, dynamic>);
+      } else if (resp.data == null) {
+        _devices = [];
+        _selectedDeviceId = '';
+      }
+      await _syncUsersWithFirebase();
+      await refreshHistoryDatesFromFirebase();
+      unawaited(_persist());
+      notifyListeners();
+    } catch (e) {
+      _firebaseConnected = false;
+      _firebaseStatusMessage = 'Gagal membaca data Firebase: $e';
+      unawaited(checkPhoneConnectivity());
+      notifyListeners();
+    } finally {
+      _firebasePollingBusy = false;
+    }
+  }
+
+  bool _usersSeededToFirebase = false;
+  final Map<String, int> _lastSeenTelemetryMs = {};
+  final Map<String, DateTime> _lastSeenTelemetryLocal = {};
+  final Map<String, String> _lastIncidentByDevice = {};
+  final Map<String, DateTime> _lastSpikeNotifByDevice = {};
+
+  Future<void> _syncUsersWithFirebase() async {
+    final resp = await _rtdb.fetchUsers();
+    if (!resp.ok) return;
+
+    if (resp.data == null) {
+      // Auto-seed akun default Owner & Petani ke Firebase jika /users masih kosong
+      if (!_usersSeededToFirebase && _users.isNotEmpty) {
+        _usersSeededToFirebase = true;
+        await _rtdb.pushAllUsers(_users);
+      }
+      return;
+    }
+
+    if (resp.data is Map<String, dynamic>) {
+      final rawUsers = resp.data as Map<String, dynamic>;
+      final parsed = <AppUser>[];
+      for (final entry in rawUsers.entries) {
+        final v = entry.value;
+        if (v is Map<String, dynamic>) {
+          try {
+            parsed.add(AppUser.fromJson(v));
+          } catch (_) {}
+        }
+      }
+      if (parsed.isNotEmpty) {
+        parsed.sort((a, b) => a.id.compareTo(b.id));
+        _users = parsed;
+        // Jika akun yang sedang login dinonaktifkan atau dihapus oleh Owner, logout otomatis
+        if (_currentUserId != null) {
+          final activeMe = currentUser;
+          if (activeMe == null || !activeMe.active) {
+            _currentUserId = null;
+            _sessionExpiredBanner =
+                'Akun Anda telah dinonaktifkan atau dihapus oleh Owner.';
+          }
+        }
+      }
+    }
+  }
+
+  void _applyFirebaseDevicesSnapshot(Map<String, dynamic> rawDevices) {
+    final now = DateTime.now();
+    final remoteIds = <String>{};
+    for (final entry in rawDevices.entries) {
+      final devId = entry.key;
+      if (devId == FirebaseConfig.dummyDeviceId) {
+        continue;
+      }
+      final devMap = entry.value;
+      if (devMap is! Map<String, dynamic>) continue;
+      remoteIds.add(devId);
+
+      final info = devMap['info'] as Map<String, dynamic>? ?? const {};
+      final tele = devMap['telemetry'] as Map<String, dynamic>? ?? const {};
+      final cfg = devMap['config'] as Map<String, dynamic>? ?? const {};
+      final cmd = devMap['command'] as Map<String, dynamic>? ?? const {};
+      final cal = devMap['calibration'] as Map<String, dynamic>? ?? const {};
+      final actMap = tele['actuators'] as Map<String, dynamic>? ?? const {};
+      final limitsMap = cfg['limits'] as Map<String, dynamic>?;
+
+      final fbSeq = (cmd['seq'] as num?)?.toInt() ?? 0;
+      if (fbSeq > _commandSequence) {
+        _commandSequence = fbSeq;
+      }
+
+      final existing = deviceById(devId);
+      final lastUpdateMs = (tele['lastUpdateMs'] as num?)?.toInt() ?? 0;
+      final lastUpdate = lastUpdateMs > 1700000000000
+          ? DateTime.fromMillisecondsSinceEpoch(lastUpdateMs)
+          : (existing?.lastUpdate ?? now);
+
+      // Deteksi online berbasis perubahan heartbeat (kebal perbedaan jam emulator/HP vs NTP ESP32)
+      final teleOnline = tele['online'] as bool? ?? false;
+      final prevSeenMs = _lastSeenTelemetryMs[devId];
+      if (teleOnline && lastUpdateMs > 0) {
+        if (prevSeenMs == null || lastUpdateMs != prevSeenMs) {
+          _lastSeenTelemetryMs[devId] = lastUpdateMs;
+          _lastSeenTelemetryLocal[devId] = now;
+        }
+      }
+      final lastLocalSeen = _lastSeenTelemetryLocal[devId];
+      final isFreshByHeartbeat =
+          lastLocalSeen != null && now.difference(lastLocalSeen).inSeconds <= 35;
+      final isFreshByClock = lastUpdateMs > 1700000000000 &&
+          now.difference(lastUpdate).inSeconds.abs() <= 60;
+      final isOnline = teleOnline && (isFreshByHeartbeat || isFreshByClock);
+
+      final ppm = (tele['ppm'] as num?)?.toInt() ?? existing?.ppm ?? 0;
+      final temp = (tele['temp'] as num?)?.toDouble() ?? existing?.temp ?? 0.0;
+      final rawWater = (tele['water'] as num?)?.toInt() ?? existing?.water ?? 100;
+      final water = rawWater < 50 ? 0 : 100;
+
+      final holdUntil = _localControlHoldUntil[devId];
+      final heldExisting =
+          (existing != null && holdUntil != null && now.isBefore(holdUntil))
+              ? existing
+              : null;
+
+      final actuators = heldExisting != null
+          ? List<bool>.from(heldExisting.actuators)
+          : <bool>[
+              actMap['pumpA'] as bool? ?? existing?.actuators[0] ?? false,
+              actMap['pumpB'] as bool? ?? existing?.actuators[1] ?? false,
+              actMap['solenoidFill'] as bool? ?? existing?.actuators[2] ?? false,
+              actMap['solenoidDist'] as bool? ?? existing?.actuators[3] ?? false,
+            ];
+
+      final modeStr =
+          (tele['mode'] as String?) ?? (cfg['mode'] as String?) ?? existing?.mode.code;
+      final maint = heldExisting != null
+          ? heldExisting.maintenance
+          : ((tele['maintenance'] as bool?) ??
+              (cfg['maintenance'] as bool?) ??
+              existing?.maintenance ??
+              false);
+
+      final updated = IoTDevice(
+        id: devId,
+        name: (info['name'] as String?) ?? existing?.name ?? devId,
+        location: (info['location'] as String?) ??
+            existing?.location ??
+            'Kalta Farm',
+        online: isOnline,
+        ppm: ppm,
+        temp: temp,
+        water: water,
+        firmware: (tele['firmware'] as String?) ??
+            (info['firmware'] as String?) ??
+            existing?.firmware ??
+            'v2.0.0',
+        lastUpdate: lastUpdate,
+        mode: heldExisting != null
+            ? heldExisting.mode
+            : DeviceModeExt.fromCode(modeStr),
+        actuators: actuators,
+        limits: limitsMap != null
+            ? SensorLimits.fromJson(limitsMap)
+            : (existing?.limits ?? SensorLimits.defaults()),
+        maintenance: maint,
+        calibration: existing?.calibration ?? const DeviceCalibration(),
+        plantType: (info['plantType'] as String?) ??
+            existing?.plantType ??
+            'Melon',
+        tankVolumeLiters: (info['tankVolumeLiters'] as num?)?.toInt() ??
+            existing?.tankVolumeLiters ??
+            200,
+        lastAckText: heldExisting != null
+            ? heldExisting.lastAckText
+            : ((tele['lastAck'] as String?) ?? existing?.lastAckText),
+        ipAddress: (tele['ipAddress'] as String?) ??
+            (info['ipAddress'] as String?) ??
+            existing?.ipAddress,
+        otaUrl: (tele['otaUrl'] as String?) ??
+            (info['otaUrl'] as String?) ??
+            existing?.otaUrl,
+        wifiMode: (info['wifiMode'] as String?) ?? existing?.wifiMode,
+      );
+
+      if (existing == null) {
+        _devices.add(updated);
+        if (_selectedDeviceId.isEmpty) _selectedDeviceId = updated.id;
+      } else {
+        _replaceDevice(updated);
+      }
+
+      // Deteksi insiden otomatis (KF-10 & DPPL.KF-10.001) dengan deduplikasi per perangkat
+      String incidentCode = 'normal';
+      if (!isOnline) {
+        incidentCode = 'offline';
+        if (existing != null &&
+            existing.online &&
+            _lastIncidentByDevice[devId] != 'offline') {
+          _pushNotification(
+            deviceId: devId,
+            title: 'Perangkat tidak terhubung',
+            text:
+                '${updated.name} tidak mengirim data lebih dari 60 detik. Periksa daya dan koneksi WiFi.',
+            type: NotificationType.offline,
+            severity: NotificationSeverity.critical,
+          );
+        }
+      } else {
+        if (existing != null &&
+            !existing.online &&
+            _lastIncidentByDevice[devId] == 'offline') {
+          _pushNotification(
+            deviceId: devId,
+            title: 'Perangkat kembali terhubung',
+            text: '${updated.name} kembali online dan mengirim telemetri.',
+            type: NotificationType.offline,
+            severity: NotificationSeverity.info,
+          );
+        }
+        final dryProbe = tele['dryProbe'] as bool? ?? false;
+        final dosingSafetyLocked = tele['dosingSafetyLocked'] as bool? ?? false;
+        final ppmSpike = tele['ppmSpike'] as bool? ?? false;
+        final ppmSpikeFrom = (tele['ppmSpikeFrom'] as num?)?.toInt() ?? 0;
+        final ppmSpikeTo = (tele['ppmSpikeTo'] as num?)?.toInt() ?? 0;
+
+        // Deteksi lonjakan TDS tidak normal (flag dari ESP32 atau lompatan >= 300 ppm antar polling)
+        final prevPpm = existing?.ppm ?? 0;
+        final suddenJump =
+            prevPpm > 0 && ppm > 0 && (ppm - prevPpm).abs() >= 300;
+        final lastSpikeAt = _lastSpikeNotifByDevice[devId];
+        final spikeCooldownOk = lastSpikeAt == null ||
+            now.difference(lastSpikeAt).inSeconds >= 30;
+        if ((ppmSpike || suddenJump) && spikeCooldownOk) {
+          final fromVal =
+              (ppmSpike && ppmSpikeFrom > 0) ? ppmSpikeFrom : prevPpm;
+          final toVal = (ppmSpike && (ppmSpikeTo > 0 || ppmSpikeFrom > 0))
+              ? ppmSpikeTo
+              : ppm;
+          final diffVal = (toVal - fromVal).abs();
+          _lastSpikeNotifByDevice[devId] = now;
+          _pushNotification(
+            deviceId: devId,
+            title: 'Lonjakan TDS tidak normal',
+            text:
+                '${updated.name}: Perubahan mendadak dari ${AppFormatters.integer(fromVal)} ppm ke ${AppFormatters.integer(toVal)} ppm (selisih ${AppFormatters.integer(diffVal)} ppm). Periksa sensor TDS atau kondisi larutan.',
+            type: NotificationType.sensor,
+            severity: NotificationSeverity.critical,
+          );
+        }
+
+        if (updated.isWaterLow) {
+          incidentCode = 'water_low';
+          if (_lastIncidentByDevice[devId] != incidentCode) {
+            _pushNotification(
+              deviceId: devId,
+              title: 'Level air tandon RENDAH',
+              text:
+                  '${updated.name}: Sensor pelampung mendeteksi Air Habis. Pompa autodosing dikunci.',
+              type: NotificationType.sensor,
+              severity: NotificationSeverity.critical,
+            );
+          }
+        } else if (dryProbe) {
+          incidentCode = 'dry_probe';
+          if (_lastIncidentByDevice[devId] != incidentCode) {
+            _pushNotification(
+              deviceId: devId,
+              title: 'Probe TDS terangkat / kering',
+              text:
+                  '${updated.name}: Pembacaan TDS di bawah 20 ppm. Periksa apakah probe terendam di larutan; dosing dijeda.',
+              type: NotificationType.sensor,
+              severity: NotificationSeverity.critical,
+            );
+          }
+        } else if (dosingSafetyLocked) {
+          incidentCode = 'dosing_locked';
+          if (_lastIncidentByDevice[devId] != incidentCode) {
+            _pushNotification(
+              deviceId: devId,
+              title: 'Dosing dikunci — cek jerigen A/B',
+              text:
+                  '${updated.name}: PPM tidak kunjung naik setelah 10 siklus dosing. Periksa stok nutrisi A/B atau pompa peristaltik.',
+              type: NotificationType.sensor,
+              severity: NotificationSeverity.critical,
+            );
+          }
+        } else if (updated.isPpmHigh) {
+          incidentCode = 'ppm_high';
+          if (_lastIncidentByDevice[devId] != incidentCode) {
+            _pushNotification(
+              deviceId: devId,
+              title: 'Nutrisi melebihi batas atas',
+              text:
+                  '${updated.name}: Pembacaan ${AppFormatters.integer(ppm)} ppm melampaui batas ${AppFormatters.integer(updated.limits.maxPpm)} ppm.',
+              type: NotificationType.sensor,
+              severity: NotificationSeverity.critical,
+            );
+          }
+        } else if (updated.isPpmLow) {
+          incidentCode = 'ppm_low';
+          if (_lastIncidentByDevice[devId] != incidentCode) {
+            _pushNotification(
+              deviceId: devId,
+              title: 'Nutrisi di bawah batas bawah',
+              text:
+                  '${updated.name}: Pembacaan ${AppFormatters.integer(ppm)} ppm di bawah batas ${AppFormatters.integer(updated.limits.minPpm)} ppm.',
+              type: NotificationType.sensor,
+              severity: NotificationSeverity.warning,
+            );
+          }
+        } else if (temp > 0 &&
+            (temp < updated.limits.tempMin || temp > updated.limits.tempMax)) {
+          incidentCode = 'temp_out';
+          if (_lastIncidentByDevice[devId] != incidentCode) {
+            _pushNotification(
+              deviceId: devId,
+              title: 'Suhu larutan di luar ambang batas',
+              text:
+                  '${updated.name}: Suhu ${AppFormatters.decimal(temp)} °C di luar rentang ${AppFormatters.decimal(updated.limits.tempMin)}–${AppFormatters.decimal(updated.limits.tempMax)} °C.',
+              type: NotificationType.sensor,
+              severity: NotificationSeverity.warning,
+            );
+          }
+        }
+      }
+      _lastIncidentByDevice[devId] = incidentCode;
+      if (!disableDiskPersistenceForTests) {
+        unawaited(
+          LocalNotificationService.syncIncidentState(devId, incidentCode),
+        );
+      }
+
+      // Tambahkan pembacaan baru ke grafik jika ada perubahan waktu/nilai
+      if (isOnline && ppm > 0) {
+        final devReadings = _readings.where((r) => r.deviceId == devId);
+        final lastReading = devReadings.isNotEmpty ? devReadings.last : null;
+        if (lastReading == null ||
+            now.difference(lastReading.time).inSeconds >= 10) {
+          _readings.add(
+            SensorReading(
+              deviceId: devId,
+              time: now,
+              ppm: ppm,
+              temp: temp,
+              water: water,
+            ),
+          );
+          if (_readings.length > _maxInMemoryReadings) {
+            _readings.removeRange(0, _readings.length - _maxInMemoryReadings);
+          }
+        }
+      }
+
+      // Auto-settle kalibrasi TDS jika ESP32-S3 mengirim ACK via Firebase
+      final pending = updated.calibration.pending;
+      final ackReqId = cal['ackRequestId'] as String? ?? '';
+      final ackStatus = cal['ackStatus'] as String? ?? '';
+      if (pending != null &&
+          ackReqId == pending.requestId &&
+          (ackStatus == 'ack' || ackStatus == 'reject')) {
+        settleCalibration(devId, ackStatus);
+      }
+    }
+
+    // Hapus perangkat lokal/dummy yang tidak ada di Firebase
+    _devices.removeWhere((d) => !remoteIds.contains(d.id));
+    if (_devices.isEmpty) {
+      _selectedDeviceId = '';
+    } else if (!_devices.any((d) => d.id == _selectedDeviceId)) {
+      _selectedDeviceId = _devices.first.id;
+    }
+  }
+
+  void setMlServerUrl(String url) {
+    final cleaned = url.trim();
+    if (cleaned.isEmpty) return;
+    _mlServerUrl = cleaned;
+    _persist();
+    notifyListeners();
+  }
+
+  ActionResult applyPhasePpmToDevice({
+    required String deviceId,
+    required String phaseName,
+    required int minPpm,
+    required int maxPpm,
+    required int targetPpm,
+  }) {
+    final dev = deviceById(deviceId);
+    if (dev == null) {
+      return const ActionResult.err('Perangkat tidak ditemukan.');
+    }
+    final nextLimits = dev.limits.copyWith(
+      minPpm: minPpm,
+      maxPpm: maxPpm,
+      targetPpm: targetPpm,
+    );
+    final res = saveThresholds(deviceId, nextLimits);
+    if (res.ok) {
+      _record(
+        'AI Melon',
+        'Menerapkan rekomendasi $phaseName (${AppFormatters.integer(targetPpm)} ppm) ke ${dev.name}',
+        deviceId,
+      );
+      _persist();
+      notifyListeners();
+      return ActionResult.ok(
+        'Target ${AppFormatters.integer(targetPpm)} ppm ($phaseName) berhasil diterapkan ke ${dev.name}.',
+      );
+    }
+    return res;
+  }
+
+  void recordMelonAiActivity(String detail, [String? deviceId]) {
+    _record('AI Melon', detail, deviceId);
+    _persist();
+    notifyListeners();
+  }
+
+  void recordWebOtaActivity({
+    required String deviceId,
+    required String fileName,
+    required String targetUrl,
+    required bool success,
+  }) {
+    _record(
+      'Web OTA',
+      success
+          ? 'Upload firmware $fileName ke $targetUrl berhasil'
+          : 'Upload firmware $fileName ke $targetUrl gagal',
+      deviceId,
+    );
+    _persist();
+    notifyListeners();
+  }
+
   @override
   void dispose() {
     _telemetryTimer?.cancel();
     _inactivityTimer?.cancel();
+    _firebasePollTimer?.cancel();
+    _connectivityTimer?.cancel();
     super.dispose();
   }
 }

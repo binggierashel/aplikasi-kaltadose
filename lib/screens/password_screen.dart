@@ -78,7 +78,7 @@ class _PasswordScreenState extends State<PasswordScreen> {
               TextField(controller: _newCtrl, obscureText: true),
               const SizedBox(height: 5),
               Text(
-                'Gunakan minimal 8 karakter.',
+                'Gunakan minimal 6 karakter.',
                 style: theme.textTheme.labelSmall,
               ),
               const SizedBox(height: 16),

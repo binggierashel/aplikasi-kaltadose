@@ -16,13 +16,15 @@ class KaltaFarmApp extends StatefulWidget {
   State<KaltaFarmApp> createState() => _KaltaFarmAppState();
 }
 
-class _KaltaFarmAppState extends State<KaltaFarmApp> {
+class _KaltaFarmAppState extends State<KaltaFarmApp>
+    with WidgetsBindingObserver {
   late final AppState _state;
   late final bool _ownsState;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     if (widget.initialState != null) {
       _state = widget.initialState!;
       _ownsState = false;
@@ -34,7 +36,15 @@ class _KaltaFarmAppState extends State<KaltaFarmApp> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _state.syncBackgroundNotifications();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     if (_ownsState) {
       _state.dispose();
     }

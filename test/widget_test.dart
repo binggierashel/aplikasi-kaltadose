@@ -1,9 +1,9 @@
-import 'dart:ui';
-
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:kalta_farm/app.dart';
 import 'package:kalta_farm/models/device_model.dart';
+import 'package:kalta_farm/models/sensor_reading.dart';
 import 'package:kalta_farm/models/user_model.dart';
 import 'package:kalta_farm/state/app_state.dart';
 
@@ -29,6 +29,64 @@ void main() {
 
       expect(state.login('owner', 'owner123').ok, isTrue);
       expect(state.isOwner, isTrue);
+      expect(
+        state.logs.any((l) => l.text.contains('Login ke aplikasi')),
+        isTrue,
+      );
+      expect(
+        state.logs.any((l) => l.text.contains('Logout dari aplikasi')),
+        isTrue,
+      );
+
+      // Petani can access all devices (no per-petani device assignment)
+      expect(state.devices.length, greaterThanOrEqualTo(2));
+    });
+
+    test('KF-01, KF-12 & KF-13: Password minimum 6 characters & phone validation', () async {
+      final state = AppState();
+      addTearDown(state.dispose);
+      await state.init();
+
+      state.login('owner', 'owner123');
+      // 5 chars rejected, 6 chars accepted
+      expect(
+        state.addUser(
+          name: 'Budi',
+          username: 'budi',
+          phone: '081234567890',
+          role: UserRole.petani,
+          active: true,
+          password: '12345',
+        ).ok,
+        isFalse,
+      );
+      expect(
+        state.addUser(
+          name: 'Budi',
+          username: 'budi',
+          phone: '081234567890',
+          role: UserRole.petani,
+          active: true,
+          password: '123456',
+        ).ok,
+        isTrue,
+      );
+      expect(
+        state.changeOwnPassword(
+          currentPassword: 'owner123',
+          newPassword: '12345',
+          confirmPassword: '12345',
+        ).ok,
+        isFalse,
+      );
+      expect(
+        state.changeOwnPassword(
+          currentPassword: 'owner123',
+          newPassword: '123456',
+          confirmPassword: '123456',
+        ).ok,
+        isTrue,
+      );
     });
 
     test('KF-04 & KF-13: RBAC & last active Owner protection', () async {
@@ -85,8 +143,16 @@ void main() {
       state.login('petani', 'petani123');
 
       final devId = state.selectedDeviceId;
-      // Default mode is auto -> actuator toggle blocked
+      // Default mode is auto -> Pompa A & B blocked, Solenoid pengisian (2) & distribusi (3) allowed
       expect(state.toggleActuator(devId, 0).ok, isFalse);
+      expect(state.toggleActuator(devId, 2).ok, isTrue);
+      expect(state.selectedDevice!.actuators[2], isTrue);
+      expect(state.toggleActuator(devId, 2).ok, isTrue);
+      expect(state.selectedDevice!.actuators[2], isFalse);
+      expect(state.toggleActuator(devId, 3).ok, isTrue);
+      expect(state.selectedDevice!.actuators[3], isTrue);
+      expect(state.toggleActuator(devId, 3).ok, isTrue);
+      expect(state.selectedDevice!.actuators[3], isFalse);
 
       // Switch to manual -> actuator toggle succeeds
       expect(state.changeDeviceMode(devId, DeviceMode.manual).ok, isTrue);
@@ -97,7 +163,7 @@ void main() {
       expect(state.changeDeviceMode(devId, DeviceMode.auto).ok, isTrue);
       expect(state.selectedDevice!.actuators, everyElement(isFalse));
 
-      // Invalid threshold range rejected
+      // Invalid PPM threshold range rejected
       expect(
         state.saveThresholds(
           devId,
@@ -111,6 +177,57 @@ void main() {
             waterMin: 25,
             waterMax: 80,
           ),
+        ).ok,
+        isFalse,
+      );
+
+      // Invalid temperature range rejected, valid range accepted
+      expect(
+        state.saveThresholds(
+          devId,
+          const SensorLimits(
+            minPpm: 1800,
+            maxPpm: 2200,
+            targetPpm: 2000,
+            tolerancePpm: 50,
+            tempMin: 32,
+            tempMax: 20,
+            waterMin: 25,
+            waterMax: 80,
+          ),
+        ).ok,
+        isFalse,
+      );
+      expect(
+        state.saveThresholds(
+          devId,
+          const SensorLimits(
+            minPpm: 1800,
+            maxPpm: 2200,
+            targetPpm: 2000,
+            tolerancePpm: 50,
+            tempMin: 22,
+            tempMax: 30,
+            waterMin: 25,
+            waterMax: 80,
+            dosingPulseSec: 4,
+            dosingGapSec: 6,
+            dilutePulseSec: 8,
+            mixingWaitSec: 45,
+          ),
+        ).ok,
+        isTrue,
+      );
+      expect(state.selectedDevice!.limits.dosingPulseSec, 4);
+      expect(state.selectedDevice!.limits.dosingGapSec, 6);
+      expect(state.selectedDevice!.limits.dilutePulseSec, 8);
+      expect(state.selectedDevice!.limits.mixingWaitSec, 45);
+
+      // Invalid pulse duration rejected
+      expect(
+        state.saveThresholds(
+          devId,
+          state.selectedDevice!.limits.copyWith(dosingPulseSec: 0),
         ).ok,
         isFalse,
       );
@@ -175,6 +292,78 @@ void main() {
         isIn(['Air Penuh', 'Air Habis']),
       );
     });
+
+    test('KF-09 & KF-10: 30-day history range filter & approaching-30-day CSV alert', () async {
+      final state = AppState();
+      addTearDown(state.dispose);
+      await state.init();
+      state.login('owner', 'owner123');
+
+      final devId = state.selectedDeviceId;
+      expect(state.activeRetentionAlert, isNull);
+
+      final now = DateTime.now();
+      state.seedReadingsForTest([
+        SensorReading(
+          deviceId: devId,
+          time: now.subtract(const Duration(days: 27)),
+          ppm: 1850,
+          temp: 26.1,
+          water: 100,
+        ),
+        SensorReading(
+          deviceId: devId,
+          time: now.subtract(const Duration(days: 5)),
+          ppm: 1920,
+          temp: 26.4,
+          water: 100,
+        ),
+      ]);
+
+      // Week filter excludes 27-day-old reading; month filter includes it
+      final weekRows = state.filteredReadings(deviceFilter: devId, range: 'week');
+      final monthRows = state.filteredReadings(deviceFilter: devId, range: 'month');
+      expect(monthRows.length, greaterThan(weekRows.length));
+
+      // Retention alert & notification triggered when data span >= 25 days (28 days here)
+      final alert = state.activeRetentionAlert;
+      expect(alert, isNotNull);
+      expect(alert!.spanDays, greaterThanOrEqualTo(27));
+      expect(alert.isNearLimit, isTrue);
+      expect(state.shouldShowRetentionPopup, isTrue);
+      expect(
+        state.notifications.any((n) => n.title.contains('30 hari')),
+        isTrue,
+      );
+
+      // Exporting CSV clears popup flag for current alert
+      state.logExport('CSV', monthRows.length, devId);
+      expect(state.shouldShowRetentionPopup, isFalse);
+
+      // Deleting single sensor reading & filtered sensor history
+      final firstReading = monthRows.first;
+      final beforeCount = state.readings.length;
+      expect((await state.deleteSingleSensorReading(firstReading)).ok, isTrue);
+      expect(state.readings.length, beforeCount - 1);
+
+      expect(
+        (await state.deleteSensorHistory(
+          deviceFilter: devId,
+          range: 'all',
+        ))
+            .ok,
+        isTrue,
+      );
+      expect(
+        state.readings.where((r) => r.deviceId == devId),
+        isEmpty,
+      );
+
+      // Clearing activity logs
+      expect(state.logs, isNotEmpty);
+      expect(state.clearActivityLogs().ok, isTrue);
+      expect(state.logs, isEmpty);
+    });
   });
 
   group('UI Widget Smoke Tests', () {
@@ -191,17 +380,21 @@ void main() {
       await tester.pumpWidget(KaltaFarmApp(initialState: state));
       await tester.pumpAndSettle();
 
-      // Login screen shows botanical story and demo buttons
+      // Login screen shows botanical story and login form
       expect(find.text('Selamat datang kembali'), findsOneWidget);
-      await tester.ensureVisible(find.text('Owner'));
-      await tester.tap(find.text('Owner'));
+      final textFields = find.byType(TextField);
+      await tester.enterText(textFields.at(0), 'owner');
+      await tester.enterText(textFields.at(1), 'owner123');
       await tester.pump();
       await tester.ensureVisible(find.text('Masuk ke aplikasi'));
       await tester.tap(find.text('Masuk ke aplikasi'));
       await tester.pumpAndSettle();
 
-      // Dashboard loaded
-      expect(find.text('Kebun dalam pantauan'), findsOneWidget);
+      // Dashboard loaded with greeting, profile name, and menu grid
+      expect(find.textContaining('Selamat '), findsWidgets);
+      expect(find.text('Pemilik Kalta Farm'), findsOneWidget);
+      expect(find.text('Menu Utama'), findsOneWidget);
+      expect(find.text('Lainnya'), findsOneWidget);
       expect(find.text('Greenhouse Melon 01'), findsWidgets);
 
       // Navigate tabs
@@ -220,7 +413,7 @@ void main() {
       await tester.tap(find.text('Menu').last);
       await tester.pumpAndSettle();
       expect(find.text('Menu aplikasi'), findsOneWidget);
-      expect(find.text('Kelola pengguna'), findsOneWidget);
+      expect(find.text('Pengguna'), findsOneWidget);
     });
   });
 }

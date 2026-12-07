@@ -44,7 +44,7 @@ class ControlScreen extends StatelessWidget {
     final actuatorLocked =
         !device.online || device.maintenance || device.mode == DeviceMode.auto;
 
-    String statusNotice;
+    String? statusNotice;
     NoticeTone statusTone = NoticeTone.warning;
     if (!device.online) {
       statusNotice = 'Perangkat offline. Kontrol tidak dapat dikirim.';
@@ -53,14 +53,11 @@ class ControlScreen extends StatelessWidget {
           'Mode perawatan aktif. Perpindahan mode dan kontrol aktuator dikunci.';
     } else if (device.mode == DeviceMode.auto) {
       statusNotice =
-          'Kontrol manual dikunci saat mode otomatis. Pilih mode Manual untuk menggunakan tombol.';
+          'Mode otomatis aktif: Pompa Nutrisi A & B dikendalikan otomatis. Solenoid pengisian dan solenoid distribusi tetap dapat dikontrol manual kapan saja.';
     } else if (device.isWaterLow) {
       statusNotice =
           'Interlock aktif: status tandon Air Habis! Pompa A/B dan solenoid distribusi dikunci; hanya solenoid pengisian yang dapat dibuka.';
       statusTone = NoticeTone.error;
-    } else {
-      statusNotice =
-          'Mode manual aktif. Periksa kondisi tandon sebelum menyalakan pompa.';
     }
 
     Future<void> requestModeChange(DeviceMode target) async {
@@ -69,7 +66,7 @@ class ControlScreen extends StatelessWidget {
         context: context,
         title: 'Ubah mode operasi?',
         message:
-            'Beralih ke mode ${target == DeviceMode.auto ? 'otomatis' : 'manual'}? Semua aktuator simulasi akan dimatikan saat perpindahan mode.',
+            'Beralih ke mode ${target == DeviceMode.auto ? 'otomatis' : 'manual'}? Semua aktuator akan dimatikan saat perpindahan mode.',
         confirmLabel: 'Ubah mode',
         isDanger: false,
       );
@@ -135,66 +132,13 @@ class ControlScreen extends StatelessWidget {
                   ],
                 ),
               ),
-              if (device.mode == DeviceMode.manual && !modeLocked) ...[
-                const SizedBox(height: 14),
-                Row(
-                  children: [
-                    const Expanded(
-                      child: Text(
-                        'Batas durasi manual aman',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: AppColors.muted,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ),
-                    Wrap(
-                      spacing: 6,
-                      children: [5, 10, 30, 60].map((sec) {
-                        final selected = state.manualDurationSeconds == sec;
-                        return InkWell(
-                          onTap: () => state.setManualDurationSeconds(sec),
-                          borderRadius: BorderRadius.circular(6),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 9,
-                              vertical: 5,
-                            ),
-                            decoration: BoxDecoration(
-                              color: selected
-                                  ? AppColors.mint
-                                  : AppColors.paper,
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(
-                                color: selected
-                                    ? AppColors.green
-                                    : AppColors.line,
-                              ),
-                            ),
-                            child: Text(
-                              '${sec}d',
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                                color: selected
-                                    ? AppColors.forest
-                                    : AppColors.muted,
-                              ),
-                            ),
-                          ),
-                        );
-                      }).toList(),
-                    ),
-                  ],
-                ),
-              ],
             ],
           ),
         ),
-        const SizedBox(height: 14),
-
-        NoticeBanner(text: statusNotice, tone: statusTone),
+        if (statusNotice != null) ...[
+          const SizedBox(height: 14),
+          NoticeBanner(text: statusNotice, tone: statusTone),
+        ],
 
         if (device.lastAckText != null) ...[
           const SizedBox(height: 10),
@@ -215,7 +159,11 @@ class ControlScreen extends StatelessWidget {
             icon: i < 2 ? Icons.water_drop_outlined : Icons.tune_rounded,
             isPump: i < 2,
             active: device.actuators[i],
-            disabled: actuatorLocked || (device.isWaterLow && i != 2),
+            disabled: i == 2
+                ? (!device.online || device.maintenance)
+                : (i == 3
+                    ? (!device.online || device.maintenance || device.isWaterLow)
+                    : (actuatorLocked || device.isWaterLow)),
             onToggle: () {
               final res = state.toggleActuator(device.id, i);
               ScaffoldMessenger.of(context).showSnackBar(
@@ -237,7 +185,7 @@ class ControlScreen extends StatelessWidget {
               ),
               const SizedBox(height: 4),
               Text(
-                'Batas nutrisi, suhu larutan, dan level air.',
+                'Batas nutrisi/TDS, suhu larutan, dan proteksi pelampung.',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
               const SizedBox(height: 14),
@@ -252,7 +200,7 @@ class ControlScreen extends StatelessWidget {
               ),
               const SizedBox(height: 12),
               Text(
-                'Respons tombol menjalankan simulasi lokal dan mencatat log aktivitas. Tidak ada pompa atau katup fisik yang dikendalikan.',
+                'Perintah kontrol aktuator dikirim ke ESP32-S3 melalui Firebase dan dicatat pada riwayat aktivitas.',
                 style: Theme.of(context).textTheme.labelSmall,
               ),
             ],

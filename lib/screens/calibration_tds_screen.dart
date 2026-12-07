@@ -110,7 +110,7 @@ class _CalibrationTdsScreenState extends State<CalibrationTdsScreen> {
               )
             : const NoticeBanner(
                 text:
-                    'Mode perawatan aktif. Panduan pengukuran dan angka berikut adalah simulasi lokal; lakukan pengukuran fisik saat integrasi perangkat.',
+                    'Mode perawatan aktif. Pastikan probe TDS tercelup pada larutan standar dan stabil sebelum mengambil pembacaan.',
               );
 
     return Column(
@@ -271,7 +271,7 @@ class _CalibrationTdsScreenState extends State<CalibrationTdsScreen> {
                 width: double.infinity,
                 child: ElevatedButton(
                   onPressed: guardBlocked ? null : () => _captureSample(device),
-                  child: const Text('Ambil pembacaan simulasi'),
+                  child: const Text('Ambil pembacaan sensor'),
                 ),
               ),
             ],
@@ -304,7 +304,7 @@ class _CalibrationTdsScreenState extends State<CalibrationTdsScreen> {
               ),
               const SizedBox(height: 4),
               Text(
-                'ppm · simulasi',
+                'ppm',
                 style: theme.textTheme.bodySmall,
               ),
               if (cal.draft != null || cal.pending != null) ...[
@@ -320,7 +320,7 @@ class _CalibrationTdsScreenState extends State<CalibrationTdsScreen> {
                         borderRadius: BorderRadius.circular(9),
                       ),
                       child: Text(
-                        'ADC ADS1115 (simulasi): ${AppFormatters.decimal(v.adcMv)} mV · Suhu DS18B20: ${AppFormatters.decimal(v.tempC)} °C · Faktor koreksi: ${v.factor.toStringAsFixed(3)}',
+                        'ADC ADS1115: ${AppFormatters.decimal(v.adcMv)} mV · Suhu DS18B20: ${AppFormatters.decimal(v.tempC)} °C · Faktor koreksi: ${v.factor.toStringAsFixed(3)}',
                         style: const TextStyle(
                           fontSize: 11.5,
                           color: AppColors.ink,
@@ -350,7 +350,7 @@ class _CalibrationTdsScreenState extends State<CalibrationTdsScreen> {
                 const Align(
                   alignment: Alignment.centerLeft,
                   child: StatusBadge(
-                    label: 'Menunggu konfirmasi ESP · Simulasi',
+                    label: 'Menunggu konfirmasi ESP',
                     tone: BadgeTone.warning,
                   ),
                 ),
@@ -366,35 +366,10 @@ class _CalibrationTdsScreenState extends State<CalibrationTdsScreen> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'Nilai aktif belum berubah. Pilih respons ESP di bawah untuk mencoba hasil proses.',
+                  'Menunggu konfirmasi penyimpanan NVS dari ESP32-S3 melalui Firebase.',
                   style: theme.textTheme.bodySmall,
                 ),
                 const SizedBox(height: 14),
-                ElevatedButton.icon(
-                  onPressed: () {
-                    final res = state.settleCalibration(device.id, 'ack');
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text(res.message)),
-                    );
-                  },
-                  icon: const Icon(Icons.check_rounded, size: 17),
-                  label: const Text('Simulasikan ESP berhasil'),
-                ),
-                const SizedBox(height: 8),
-                ElevatedButton(
-                  onPressed: () {
-                    final res = state.settleCalibration(device.id, 'reject');
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text(res.message)),
-                    );
-                  },
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.redBg,
-                    foregroundColor: AppColors.red,
-                  ),
-                  child: const Text('Simulasikan gagal'),
-                ),
-                const SizedBox(height: 8),
                 OutlinedButton(
                   onPressed: () {
                     final res = state.settleCalibration(device.id, 'timeout');
@@ -402,7 +377,7 @@ class _CalibrationTdsScreenState extends State<CalibrationTdsScreen> {
                       SnackBar(content: Text(res.message)),
                     );
                   },
-                  child: const Text('Simulasikan timeout'),
+                  child: const Text('Batalkan / Tandai timeout'),
                 ),
                 const SizedBox(height: 12),
                 Text(
@@ -420,7 +395,7 @@ class _CalibrationTdsScreenState extends State<CalibrationTdsScreen> {
                 const Align(
                   alignment: Alignment.centerLeft,
                   child: StatusBadge(
-                    label: 'Hasil siap dikirim · Simulasi',
+                    label: 'Hasil siap dikirim',
                     tone: BadgeTone.mint,
                   ),
                 ),
@@ -480,7 +455,7 @@ class _CalibrationTdsScreenState extends State<CalibrationTdsScreen> {
                   subtitle: 'Versi parameter ${cal.activeTds!.requestId}',
                   trailing: StatusBadge(
                     label: cal.activeTds!.verified
-                        ? 'Lulus simulasi'
+                        ? 'Terverifikasi'
                         : 'Perlu verifikasi',
                     tone: cal.activeTds!.verified
                         ? BadgeTone.mint
@@ -489,7 +464,7 @@ class _CalibrationTdsScreenState extends State<CalibrationTdsScreen> {
                 ),
                 const SizedBox(height: 12),
                 Text(
-                  'Pada alat nyata, ukur acuan verifikasi yang sesuai, periksa kestabilan dan toleransi sensor. Tombol berikut mencontohkan hasil pemeriksaan fisik.',
+                  'Ukur larutan standar acuan, periksa kestabilan dan toleransi pembacaan sensor, lalu catat hasil verifikasi di bawah.',
                   style: theme.textTheme.bodySmall,
                 ),
                 const SizedBox(height: 14),
@@ -510,7 +485,7 @@ class _CalibrationTdsScreenState extends State<CalibrationTdsScreen> {
                     foregroundColor: AppColors.forest,
                   ),
                   icon: const Icon(Icons.check_rounded, size: 17),
-                  label: const Text('Simulasikan verifikasi lulus'),
+                  label: const Text('Verifikasi lulus'),
                 ),
                 const SizedBox(height: 8),
                 ElevatedButton(
@@ -529,7 +504,7 @@ class _CalibrationTdsScreenState extends State<CalibrationTdsScreen> {
                     backgroundColor: AppColors.redBg,
                     foregroundColor: AppColors.red,
                   ),
-                  child: const Text('Simulasikan verifikasi gagal'),
+                  child: const Text('Verifikasi gagal'),
                 ),
               ],
             ),

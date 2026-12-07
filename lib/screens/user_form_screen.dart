@@ -203,7 +203,7 @@ class _UserFormScreenState extends State<UserFormScreen> {
                 TextField(controller: _passCtrl, obscureText: true),
                 const SizedBox(height: 5),
                 Text(
-                  'Minimal 8 karakter. Disimpan lokal untuk simulasi.',
+                  'Minimal 6 karakter. Disimpan dan disinkronkan ke Firebase.',
                   style: theme.textTheme.labelSmall,
                 ),
               ],

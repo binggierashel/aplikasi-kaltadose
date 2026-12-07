@@ -20,6 +20,10 @@ class SensorLimits {
     required this.tempMax,
     required this.waterMin,
     required this.waterMax,
+    this.dosingPulseSec = 3,
+    this.dosingGapSec = 5,
+    this.dilutePulseSec = 5,
+    this.mixingWaitSec = 30,
   });
 
   final int minPpm;
@@ -30,6 +34,10 @@ class SensorLimits {
   final double tempMax;
   final int waterMin;
   final int waterMax;
+  final int dosingPulseSec;
+  final int dosingGapSec;
+  final int dilutePulseSec;
+  final int mixingWaitSec;
 
   factory SensorLimits.defaults() => const SensorLimits(
         minPpm: 1800,
@@ -40,6 +48,10 @@ class SensorLimits {
         tempMax: 32.0,
         waterMin: 25,
         waterMax: 80,
+        dosingPulseSec: 3,
+        dosingGapSec: 5,
+        dilutePulseSec: 5,
+        mixingWaitSec: 30,
       );
 
   SensorLimits copyWith({
@@ -51,6 +63,10 @@ class SensorLimits {
     double? tempMax,
     int? waterMin,
     int? waterMax,
+    int? dosingPulseSec,
+    int? dosingGapSec,
+    int? dilutePulseSec,
+    int? mixingWaitSec,
   }) {
     return SensorLimits(
       minPpm: minPpm ?? this.minPpm,
@@ -61,6 +77,10 @@ class SensorLimits {
       tempMax: tempMax ?? this.tempMax,
       waterMin: waterMin ?? this.waterMin,
       waterMax: waterMax ?? this.waterMax,
+      dosingPulseSec: dosingPulseSec ?? this.dosingPulseSec,
+      dosingGapSec: dosingGapSec ?? this.dosingGapSec,
+      dilutePulseSec: dilutePulseSec ?? this.dilutePulseSec,
+      mixingWaitSec: mixingWaitSec ?? this.mixingWaitSec,
     );
   }
 
@@ -73,6 +93,10 @@ class SensorLimits {
         'tempMax': tempMax,
         'waterMin': waterMin,
         'waterMax': waterMax,
+        'dosingPulseSec': dosingPulseSec,
+        'dosingGapSec': dosingGapSec,
+        'dilutePulseSec': dilutePulseSec,
+        'mixingWaitSec': mixingWaitSec,
       };
 
   factory SensorLimits.fromJson(Map<String, dynamic> json) => SensorLimits(
@@ -84,6 +108,10 @@ class SensorLimits {
         tempMax: (json['tempMax'] as num?)?.toDouble() ?? 32.0,
         waterMin: (json['waterMin'] as num?)?.toInt() ?? 25,
         waterMax: (json['waterMax'] as num?)?.toInt() ?? 80,
+        dosingPulseSec: (json['dosingPulseSec'] as num?)?.toInt() ?? 3,
+        dosingGapSec: (json['dosingGapSec'] as num?)?.toInt() ?? 5,
+        dilutePulseSec: (json['dilutePulseSec'] as num?)?.toInt() ?? 5,
+        mixingWaitSec: (json['mixingWaitSec'] as num?)?.toInt() ?? 30,
       );
 }
 
@@ -106,6 +134,9 @@ class IoTDevice {
     this.plantType = 'Melon',
     this.tankVolumeLiters = 200,
     this.lastAckText,
+    this.ipAddress,
+    this.otaUrl,
+    this.wifiMode,
   });
 
   final String id;
@@ -127,6 +158,9 @@ class IoTDevice {
   final String plantType;
   final int tankVolumeLiters;
   final String? lastAckText;
+  final String? ipAddress;
+  final String? otaUrl;
+  final String? wifiMode;
 
   static const List<String> actuatorNames = [
     'Pompa nutrisi A',
@@ -173,6 +207,9 @@ class IoTDevice {
     int? tankVolumeLiters,
     String? lastAckText,
     bool clearLastAck = false,
+    String? ipAddress,
+    String? otaUrl,
+    String? wifiMode,
   }) {
     return IoTDevice(
       id: id ?? this.id,
@@ -192,6 +229,9 @@ class IoTDevice {
       plantType: plantType ?? this.plantType,
       tankVolumeLiters: tankVolumeLiters ?? this.tankVolumeLiters,
       lastAckText: clearLastAck ? null : (lastAckText ?? this.lastAckText),
+      ipAddress: ipAddress ?? this.ipAddress,
+      otaUrl: otaUrl ?? this.otaUrl,
+      wifiMode: wifiMode ?? this.wifiMode,
     );
   }
 
@@ -213,6 +253,9 @@ class IoTDevice {
         'plantType': plantType,
         'tankVolumeLiters': tankVolumeLiters,
         'lastAckText': lastAckText,
+        'ipAddress': ipAddress,
+        'otaUrl': otaUrl,
+        'wifiMode': wifiMode,
       };
 
   factory IoTDevice.fromJson(Map<String, dynamic> json) => IoTDevice(
@@ -240,5 +283,8 @@ class IoTDevice {
         plantType: json['plantType'] as String? ?? 'Melon',
         tankVolumeLiters: (json['tankVolumeLiters'] as num?)?.toInt() ?? 200,
         lastAckText: json['lastAckText'] as String?,
+        ipAddress: json['ipAddress'] as String?,
+        otaUrl: json['otaUrl'] as String?,
+        wifiMode: json['wifiMode'] as String?,
       );
 }
