@@ -6,9 +6,13 @@ class FirebaseConfig {
   static const String defaultDatabaseUrl =
       'https://kalta-farm-iot-default-rtdb.asia-southeast1.firebasedatabase.app';
 
-  /// Kosongkan jika Security Rules masih mode dev (.read: true, .write: true).
-  /// Isi Database Secret jika Rules memakai auth != null.
-  static const String defaultAuthToken = '';
+  /// Kosongkan di source code agar aman di repo Git.
+  /// Dapat diisi saat build via `--dart-define=FIREBASE_AUTH=<DATABASE_SECRET>`
+  /// atau langsung lewat menu "Integrasi Firebase" di dalam aplikasi.
+  static const String defaultAuthToken = String.fromEnvironment(
+    'FIREBASE_AUTH',
+    defaultValue: '',
+  );
 
   /// Aktifkan saat build APK uji dummy via `--dart-define=DUMMY_TEST_MODE=true`.
   static const bool dummyTestMode = bool.fromEnvironment(
