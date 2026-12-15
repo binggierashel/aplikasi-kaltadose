@@ -29,11 +29,18 @@ class _WebOtaScreenState extends State<WebOtaScreen> {
   final _otaUserCtrl = TextEditingController(text: 'admin');
   final _otaPassCtrl = TextEditingController();
   final _manualPathCtrl = TextEditingController();
+  final _wifiSsidCtrl = TextEditingController();
+  final _wifiPassCtrl = TextEditingController();
+  final _wifiBackupSsidCtrl = TextEditingController();
+  final _wifiBackupPassCtrl = TextEditingController();
 
   String? _lastDeviceId;
   bool _checking = false;
   bool _uploading = false;
+  bool _savingWifi = false;
   bool _obscureOtaPass = true;
+  bool _obscureWifiPass = true;
+  bool _obscureBackupPass = true;
   double _uploadProgress = 0.0;
   OtaDeviceStatus? _deviceStatus;
   String? _statusNote;
@@ -47,6 +54,10 @@ class _WebOtaScreenState extends State<WebOtaScreen> {
     _otaUserCtrl.dispose();
     _otaPassCtrl.dispose();
     _manualPathCtrl.dispose();
+    _wifiSsidCtrl.dispose();
+    _wifiPassCtrl.dispose();
+    _wifiBackupSsidCtrl.dispose();
+    _wifiBackupPassCtrl.dispose();
     super.dispose();
   }
 
@@ -94,6 +105,68 @@ class _WebOtaScreenState extends State<WebOtaScreen> {
       _deviceStatus = status;
       _statusOk = status != null;
       _statusNote = msg;
+      if (status != null) {
+        if (_wifiSsidCtrl.text.trim().isEmpty && status.wifiSsid.isNotEmpty) {
+          _wifiSsidCtrl.text = status.wifiSsid;
+        }
+        if (_wifiBackupSsidCtrl.text.trim().isEmpty &&
+            status.wifiBackupSsid.isNotEmpty) {
+          _wifiBackupSsidCtrl.text = status.wifiBackupSsid;
+        }
+      }
+    });
+  }
+
+  Future<void> _saveWifiConfig() async {
+    final user = _otaUserCtrl.text.trim();
+    final pass = _otaPassCtrl.text;
+    if (user.isEmpty || pass.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Isi username dan password Web OTA terlebih dahulu.'),
+        ),
+      );
+      return;
+    }
+
+    final ssid = _wifiSsidCtrl.text.trim();
+    if (ssid.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Masukkan SSID WiFi utama terlebih dahulu.')),
+      );
+      return;
+    }
+
+    final confirmed = await showKaltaConfirmDialog(
+      context: context,
+      title: 'Simpan WiFi ke ESP32-S3?',
+      message:
+          'ESP32-S3 akan menyimpan WiFi "$ssid" ke memori dan langsung restart untuk menyambung ke WiFi tersebut.',
+      confirmLabel: 'Simpan & Restart',
+      isDanger: false,
+    );
+    if (!confirmed || !mounted) return;
+
+    setState(() {
+      _savingWifi = true;
+      _statusNote = null;
+    });
+
+    final result = await WebOtaService.saveWifiConfig(
+      rawBaseUrl: _urlCtrl.text,
+      ssid: ssid,
+      pass: _wifiPassCtrl.text,
+      backupSsid: _wifiBackupSsidCtrl.text.trim(),
+      backupPass: _wifiBackupPassCtrl.text,
+      username: user,
+      password: pass,
+    );
+
+    if (!mounted) return;
+    setState(() {
+      _savingWifi = false;
+      _statusOk = result.ok;
+      _statusNote = result.message;
     });
   }
 
@@ -400,6 +473,107 @@ class _WebOtaScreenState extends State<WebOtaScreen> {
                   showDivider: false,
                 ),
               ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // Pengaturan WiFi ESP32-S3 (disimpan ke NVS tanpa edit kode)
+        KaltaCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                'Pengaturan WiFi ESP32-S3',
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Ubah SSID & password WiFi utama maupun cadangan langsung ke memori ESP32-S3 (tanpa edit kode). Sambungkan HP ke AP "KaltaFarm-OTA" (http://192.168.4.1) atau WiFi yang sama.',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: _wifiSsidCtrl,
+                enabled: !_uploading && !_savingWifi,
+                decoration: const InputDecoration(
+                  labelText: 'SSID WiFi Utama (2.4 GHz)',
+                  hintText: 'Contoh: NamaWiFiKebun',
+                  prefixIcon: Icon(Icons.wifi_rounded, size: 19),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _wifiPassCtrl,
+                enabled: !_uploading && !_savingWifi,
+                obscureText: _obscureWifiPass,
+                decoration: InputDecoration(
+                  labelText: 'Password WiFi Utama',
+                  hintText: 'Kosongkan jika WiFi tanpa password',
+                  prefixIcon: const Icon(Icons.key_rounded, size: 19),
+                  suffixIcon: IconButton(
+                    tooltip: _obscureWifiPass ? 'Tampilkan' : 'Sembunyikan',
+                    icon: Icon(
+                      _obscureWifiPass
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
+                      size: 18,
+                    ),
+                    onPressed: () {
+                      setState(() => _obscureWifiPass = !_obscureWifiPass);
+                    },
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _wifiBackupSsidCtrl,
+                enabled: !_uploading && !_savingWifi,
+                decoration: const InputDecoration(
+                  labelText: 'SSID WiFi Cadangan (Opsional)',
+                  hintText: 'Contoh: HotspotHP (kosongkan jika tidak dipakai)',
+                  prefixIcon: Icon(Icons.wifi_find_rounded, size: 19),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _wifiBackupPassCtrl,
+                enabled: !_uploading && !_savingWifi,
+                obscureText: _obscureBackupPass,
+                decoration: InputDecoration(
+                  labelText: 'Password WiFi Cadangan',
+                  hintText: 'Password hotspot / router cadangan',
+                  prefixIcon: const Icon(Icons.key_outlined, size: 19),
+                  suffixIcon: IconButton(
+                    tooltip: _obscureBackupPass ? 'Tampilkan' : 'Sembunyikan',
+                    icon: Icon(
+                      _obscureBackupPass
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
+                      size: 18,
+                    ),
+                    onPressed: () {
+                      setState(() => _obscureBackupPass = !_obscureBackupPass);
+                    },
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              ElevatedButton.icon(
+                onPressed: _uploading || _savingWifi ? null : _saveWifiConfig,
+                icon: _savingWifi
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.save_rounded, size: 18),
+                label: Text(
+                  _savingWifi
+                      ? 'Menyimpan WiFi...'
+                      : 'Simpan WiFi & Restart ESP32',
+                ),
+              ),
             ],
           ),
         ),

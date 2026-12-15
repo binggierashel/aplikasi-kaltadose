@@ -108,6 +108,13 @@ class MenuScreen extends StatelessWidget {
           iconColor: Color(0xFFE08B1B),
         ),
         const MenuGridItem(
+          route: 'wifi-settings',
+          label: 'WiFi Alat',
+          icon: Icons.wifi_rounded,
+          pastelBg: Color(0xFFE0F7F0),
+          iconColor: Color(0xFF168A6E),
+        ),
+        const MenuGridItem(
           route: 'web-ota',
           label: 'Web OTA',
           icon: Icons.system_update_alt_rounded,

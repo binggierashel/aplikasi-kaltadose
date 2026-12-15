@@ -26,6 +26,7 @@ import 'thresholds_screen.dart';
 import 'user_form_screen.dart';
 import 'users_screen.dart';
 import 'web_ota_screen.dart';
+import 'wifi_settings_screen.dart';
 
 class MainShell extends StatefulWidget {
   const MainShell({super.key});
@@ -55,6 +56,7 @@ class _MainShellState extends State<MainShell> {
     'user-form',
     'device-form',
     'firebase-settings',
+    'wifi-settings',
     'web-ota',
   ];
 
@@ -126,8 +128,12 @@ class _MainShellState extends State<MainShell> {
           onOpenControl: () => _go('control'),
           onOpenThresholds: () => _go('thresholds'),
           onOpenMaintenance: () => _go('maintenance'),
+          onOpenWifiSettings: () => _go('wifi-settings'),
           onOpenWebOta: () => _go('web-ota'),
           onDeleted: () => _go('devices'),
+        ),
+      'wifi-settings' => WifiSettingsScreen(
+          onBack: () => _go('menu'),
         ),
       'web-ota' => WebOtaScreen(
           onBack: () => _go('menu'),

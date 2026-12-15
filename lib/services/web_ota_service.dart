@@ -9,6 +9,8 @@ class OtaDeviceStatus {
     required this.firmware,
     required this.ip,
     required this.wifiMode,
+    this.wifiSsid = '',
+    this.wifiBackupSsid = '',
     required this.firebaseConnected,
     required this.uptimeSec,
     required this.freeHeap,
@@ -18,6 +20,8 @@ class OtaDeviceStatus {
   final String firmware;
   final String ip;
   final String wifiMode;
+  final String wifiSsid;
+  final String wifiBackupSsid;
   final bool firebaseConnected;
   final int uptimeSec;
   final int freeHeap;
@@ -28,6 +32,8 @@ class OtaDeviceStatus {
         firmware: json['firmware'] as String? ?? '-',
         ip: json['ip'] as String? ?? '-',
         wifiMode: json['wifiMode'] as String? ?? '-',
+        wifiSsid: json['wifiSsid'] as String? ?? '',
+        wifiBackupSsid: json['wifiBackupSsid'] as String? ?? '',
         firebaseConnected: json['firebase'] as bool? ?? false,
         uptimeSec: (json['uptimeSec'] as num?)?.toInt() ?? 0,
         freeHeap: (json['freeHeap'] as num?)?.toInt() ?? 0,
@@ -249,6 +255,85 @@ class WebOtaService {
       return OtaUploadResult(
         ok: false,
         message: 'Upload firmware gagal: $e',
+      );
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Menyimpan SSID & Password WiFi utama/cadangan ke NVS ESP32-S3 via POST /wifi.
+  static Future<OtaUploadResult> saveWifiConfig({
+    required String rawBaseUrl,
+    required String ssid,
+    required String pass,
+    String backupSsid = '',
+    String backupPass = '',
+    String username = '',
+    String password = '',
+  }) async {
+    final baseUrl = normalizeBaseUrl(rawBaseUrl);
+    if (baseUrl.isEmpty) {
+      return const OtaUploadResult(
+        ok: false,
+        message: 'URL/IP Address ESP32-S3 belum diisi.',
+      );
+    }
+    if (ssid.trim().isEmpty) {
+      return const OtaUploadResult(
+        ok: false,
+        message: 'SSID WiFi utama wajib diisi.',
+      );
+    }
+
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 6);
+    try {
+      final req = await client
+          .postUrl(Uri.parse('$baseUrl/wifi'))
+          .timeout(const Duration(seconds: 6));
+      final authHeader = _buildBasicAuthHeader(username, password);
+      if (authHeader != null) {
+        req.headers.set(HttpHeaders.authorizationHeader, authHeader);
+      }
+      req.headers.contentType = ContentType(
+        'application',
+        'x-www-form-urlencoded',
+        charset: 'utf-8',
+      );
+      final formBody = Uri(queryParameters: {
+        'ssid': ssid.trim(),
+        'pass': pass,
+        'backupSsid': backupSsid.trim(),
+        'backupPass': backupPass,
+      }).query;
+      final bytes = utf8.encode(formBody);
+      req.headers.contentLength = bytes.length;
+      req.add(bytes);
+
+      final resp = await req.close().timeout(const Duration(seconds: 8));
+      final body = await resp.transform(utf8.decoder).join();
+      if (resp.statusCode == 200) {
+        return const OtaUploadResult(
+          ok: true,
+          message:
+              'WiFi berhasil disimpan ke ESP32-S3! Perangkat sedang restart dan menyambung ke WiFi baru.',
+        );
+      }
+      if (resp.statusCode == 401) {
+        return const OtaUploadResult(
+          ok: false,
+          message:
+              'Login Web OTA ditolak (HTTP 401). Periksa username dan password Web OTA.',
+        );
+      }
+      return OtaUploadResult(
+        ok: false,
+        message: 'Gagal menyimpan WiFi (HTTP ${resp.statusCode}): $body',
+      );
+    } catch (e) {
+      return OtaUploadResult(
+        ok: false,
+        message: 'Gagal mengirim konfigurasi WiFi: $e',
       );
     } finally {
       client.close(force: true);

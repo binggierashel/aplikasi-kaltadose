@@ -244,6 +244,26 @@ class FirebaseRtdbService {
     });
   }
 
+  /// Mengirim konfigurasi SSID & Password WiFi baru ke ESP32-S3 lewat Firebase
+  /// (tanpa perlu Web OTA / satu jaringan lokal).
+  Future<FirebaseResponse> pushWifiCommand({
+    required String deviceId,
+    required int seq,
+    required String ssid,
+    required String pass,
+    String backupSsid = '',
+    String backupPass = '',
+  }) {
+    return _request('PUT', '/devices/$deviceId/command', body: {
+      'seq': seq,
+      'type': 'update_wifi',
+      'ssid': ssid.trim(),
+      'pass': pass,
+      'backupSsid': backupSsid.trim(),
+      'backupPass': backupPass,
+    });
+  }
+
   Future<FirebaseResponse> pushCalibration({
     required String deviceId,
     required String requestId,

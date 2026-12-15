@@ -18,6 +18,7 @@ class DeviceDetailScreen extends StatelessWidget {
     required this.onOpenControl,
     required this.onOpenThresholds,
     required this.onOpenMaintenance,
+    required this.onOpenWifiSettings,
     required this.onOpenWebOta,
     required this.onDeleted,
   });
@@ -28,6 +29,7 @@ class DeviceDetailScreen extends StatelessWidget {
   final VoidCallback onOpenControl;
   final VoidCallback onOpenThresholds;
   final VoidCallback onOpenMaintenance;
+  final VoidCallback onOpenWifiSettings;
   final VoidCallback onOpenWebOta;
   final VoidCallback onDeleted;
 
@@ -201,6 +203,12 @@ class DeviceDetailScreen extends StatelessWidget {
                 label: const Text('Perawatan & kalibrasi TDS'),
               ),
               if (state.isOwner) ...[
+                const SizedBox(height: 10),
+                OutlinedButton.icon(
+                  onPressed: onOpenWifiSettings,
+                  icon: const Icon(Icons.wifi_rounded, size: 18),
+                  label: const Text('Pengaturan WiFi Alat'),
+                ),
                 const SizedBox(height: 10),
                 OutlinedButton.icon(
                   onPressed: onOpenWebOta,

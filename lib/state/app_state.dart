@@ -54,6 +54,7 @@ class AppState extends ChangeNotifier {
   static const int _maxInMemoryReadings = 10000;
   static const String _storageFileName = 'kalta_dose_state_v3.json';
   static const Duration _inactivityTimeout = Duration(minutes: 30);
+  static const Duration _notifCooldown = Duration(minutes: 15);
   static bool disableDiskPersistenceForTests = false;
   static const Set<String> _legacyDummyDeviceIds = {
     'ESP32S3-01',
@@ -464,6 +465,24 @@ class AppState extends ChangeNotifier {
     _mlServerUrl =
         (data['mlServerUrl'] as String?) ?? 'http://192.168.1.100:8000';
 
+    _lastIncidentByDevice.clear();
+    final savedInc = data['lastIncidentByDevice'];
+    if (savedInc is Map) {
+      savedInc.forEach((k, v) {
+        if (k is String && v is String) _lastIncidentByDevice[k] = v;
+      });
+    }
+    _lastNotifTimeByKey.clear();
+    final savedNotifCd = data['lastNotifTimeByKey'];
+    if (savedNotifCd is Map) {
+      savedNotifCd.forEach((k, v) {
+        if (k is String && v is num) {
+          _lastNotifTimeByKey[k] =
+              DateTime.fromMillisecondsSinceEpoch(v.toInt());
+        }
+      });
+    }
+
     if (!disableDiskPersistenceForTests) {
       _devices.removeWhere((d) => _legacyDummyDeviceIds.contains(d.id));
       _readings.removeWhere((r) => _legacyDummyDeviceIds.contains(r.deviceId));
@@ -508,6 +527,10 @@ class AppState extends ChangeNotifier {
         'firebaseUrl': _firebaseUrl,
         'firebaseAuth': _firebaseAuth,
         'mlServerUrl': _mlServerUrl,
+        'lastIncidentByDevice': _lastIncidentByDevice,
+        'lastNotifTimeByKey': _lastNotifTimeByKey.map(
+          (k, v) => MapEntry(k, v.millisecondsSinceEpoch),
+        ),
       });
       await _stateFile.writeAsString(payload, flush: true);
     } catch (_) {
@@ -548,7 +571,19 @@ class AppState extends ChangeNotifier {
     required String text,
     required NotificationType type,
     required NotificationSeverity severity,
+    String? dedupKey,
+    bool showSystemBanner = true,
   }) {
+    final now = DateTime.now();
+    final key = dedupKey ?? '$deviceId|${title.toLowerCase()}';
+    if (!disableDiskPersistenceForTests) {
+      final lastSent = _lastNotifTimeByKey[key];
+      if (lastSent != null && now.difference(lastSent) < _notifCooldown) {
+        return;
+      }
+      _lastNotifTimeByKey[key] = now;
+    }
+
     final id = ++_nextNotificationId;
     _notifications.insert(
       0,
@@ -557,16 +592,20 @@ class AppState extends ChangeNotifier {
         deviceId: deviceId,
         title: title,
         text: text,
-        time: DateTime.now(),
+        time: now,
         read: false,
         type: type,
         severity: severity,
       ),
     );
-    if (!disableDiskPersistenceForTests) {
+    if (_notifications.length > 50) {
+      _notifications.removeRange(50, _notifications.length);
+    }
+    if (!disableDiskPersistenceForTests && showSystemBanner) {
+      final stableId = 10000 + (key.hashCode & 0x3FFF);
       unawaited(
         LocalNotificationService.showNotification(
-          id: id,
+          id: stableId,
           title: title,
           body: text,
           isCritical: severity == NotificationSeverity.critical,
@@ -2663,6 +2702,7 @@ class AppState extends ChangeNotifier {
   final Map<String, DateTime> _lastSeenTelemetryLocal = {};
   final Map<String, String> _lastIncidentByDevice = {};
   final Map<String, DateTime> _lastSpikeNotifByDevice = {};
+  final Map<String, DateTime> _lastNotifTimeByKey = {};
 
   Future<void> _syncUsersWithFirebase() async {
     final resp = await _rtdb.fetchUsers();
@@ -2855,6 +2895,7 @@ class AppState extends ChangeNotifier {
             text: '${updated.name} kembali online dan mengirim telemetri.',
             type: NotificationType.offline,
             severity: NotificationSeverity.info,
+            showSystemBanner: false,
           );
         }
         final dryProbe = tele['dryProbe'] as bool? ?? false;
@@ -2869,7 +2910,7 @@ class AppState extends ChangeNotifier {
             prevPpm > 0 && ppm > 0 && (ppm - prevPpm).abs() >= 300;
         final lastSpikeAt = _lastSpikeNotifByDevice[devId];
         final spikeCooldownOk = lastSpikeAt == null ||
-            now.difference(lastSpikeAt).inSeconds >= 30;
+            now.difference(lastSpikeAt) >= _notifCooldown;
         if ((ppmSpike || suddenJump) && spikeCooldownOk) {
           final fromVal =
               (ppmSpike && ppmSpikeFrom > 0) ? ppmSpikeFrom : prevPpm;
@@ -3055,6 +3096,50 @@ class AppState extends ChangeNotifier {
     _record('AI Melon', detail, deviceId);
     _persist();
     notifyListeners();
+  }
+
+  Future<ActionResult> updateDeviceWifiViaFirebase({
+    required String deviceId,
+    required String ssid,
+    required String pass,
+    String backupSsid = '',
+    String backupPass = '',
+  }) async {
+    final trimmedSsid = ssid.trim();
+    if (trimmedSsid.isEmpty) {
+      return const ActionResult.err('SSID WiFi utama wajib diisi.');
+    }
+    if (!_firebaseEnabled) {
+      return const ActionResult.err(
+        'Firebase belum diaktifkan. Aktifkan Firebase terlebih dahulu di menu Firebase.',
+      );
+    }
+
+    final seq = ++_commandSequence;
+    final resp = await _rtdb.pushWifiCommand(
+      deviceId: deviceId,
+      seq: seq,
+      ssid: trimmedSsid,
+      pass: pass,
+      backupSsid: backupSsid.trim(),
+      backupPass: backupPass,
+    );
+    if (!resp.ok) {
+      return ActionResult.err(
+        resp.error ?? 'Gagal mengirim pengaturan WiFi ke Firebase.',
+      );
+    }
+
+    _record(
+      'WiFi',
+      'Kirim pengaturan WiFi baru ($trimmedSsid) ke $deviceId via Firebase',
+      deviceId,
+    );
+    _persist();
+    notifyListeners();
+    return ActionResult.ok(
+      'Pengaturan WiFi ($trimmedSsid) dikirim via Firebase! ESP32-S3 akan otomatis menyimpan dan restart dalam beberapa detik.',
+    );
   }
 
   void recordWebOtaActivity({
