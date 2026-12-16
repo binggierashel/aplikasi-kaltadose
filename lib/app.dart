@@ -62,6 +62,7 @@ class _KaltaFarmAppState extends State<KaltaFarmApp>
           title: 'Kalta Dose · Smart Autodosing',
           debugShowCheckedModeBanner: false,
           theme: AppTheme.build(),
+          themeMode: ThemeMode.light,
           home: AnimatedBuilder(
             animation: _state,
             builder: (context, _) {

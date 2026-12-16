@@ -33,8 +33,10 @@ object KaltaNotificationHelper {
     const val KEY_FB_AUTH = "fb_auth"
     const val KEY_FB_ENABLED = "fb_enabled"
     const val KEY_INCIDENT_PREFIX = "inc_"
+    const val KEY_ALERT_CD_PREFIX = "alert_cd_"
     const val KEY_PENDING_NOTIFS = "pending_bg_notifs"
     const val MONITOR_NOTIFICATION_ID = 1001
+    const val ALERT_COOLDOWN_MS = 15L * 60L * 1000L
     private const val MAX_PENDING_NOTIFS = 50
 
     private val queueLock = Any()
@@ -106,19 +108,46 @@ object KaltaNotificationHelper {
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(
-                if (isCritical) NotificationCompat.PRIORITY_MAX
-                else NotificationCompat.PRIORITY_HIGH
+                if (isCritical) NotificationCompat.PRIORITY_HIGH
+                else NotificationCompat.PRIORITY_DEFAULT
             )
             .setCategory(
                 if (isCritical) NotificationCompat.CATEGORY_ALARM
                 else NotificationCompat.CATEGORY_STATUS
             )
+            .setOnlyAlertOnce(true)
             .setAutoCancel(true)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setContentIntent(pendingIntent)
+
+        if (isCritical) {
+            builder.setDefaults(NotificationCompat.DEFAULT_ALL)
+        } else {
+            builder.setSilent(true)
+        }
 
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.notify(id, builder.build())
+    }
+
+    fun stableNotifId(deviceId: String, alertKey: String): Int {
+        return 10000 + (("$deviceId:$alertKey").hashCode() and 0x3FFF)
+    }
+
+    fun canNotifyAndRecord(
+        context: Context,
+        deviceId: String,
+        alertKey: String,
+        cooldownMs: Long = ALERT_COOLDOWN_MS
+    ): Boolean {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefKey = "${KEY_ALERT_CD_PREFIX}${deviceId}_$alertKey"
+        val nowMs = System.currentTimeMillis()
+        val lastMs = prefs.getLong(prefKey, 0L)
+        if (lastMs > 0L && (nowMs - lastMs) < cooldownMs) {
+            return false
+        }
+        prefs.edit().putLong(prefKey, nowMs).apply()
+        return true
     }
 
     fun saveIncidentCode(context: Context, deviceId: String, incidentCode: String) {
@@ -231,9 +260,9 @@ class KaltaBootReceiver : BroadcastReceiver() {
 
 class KaltaMonitorService : Service() {
     companion object {
-        private const val POLL_INTERVAL_SEC = 10L
+        private const val POLL_INTERVAL_SEC = 30L
         private const val DUMMY_DEVICE_ID = "ESP32S3-DUMMY"
-        private const val OFFLINE_TIMEOUT_MS = 35_000L
+        private const val OFFLINE_TIMEOUT_MS = 60_000L
 
         fun start(context: Context, firebaseUrl: String, firebaseAuth: String) {
             val prefs = context.getSharedPreferences(
@@ -275,7 +304,6 @@ class KaltaMonitorService : Service() {
     private val lastSeenLocalMs = mutableMapOf<String, Long>()
     private val lastSeenPpm = mutableMapOf<String, Int>()
     private val lastSpikeAlertMs = mutableMapOf<String, Long>()
-    private var notifCounter = 2000
 
     override fun onCreate() {
         super.onCreate()
@@ -415,13 +443,14 @@ class KaltaMonitorService : Service() {
                     val prevPpm = lastSeenPpm[devId]
                     val suddenJump = prevPpm != null && prevPpm > 0 && ppm > 0 && abs(ppm - prevPpm) >= 300
                     val lastSpikeAt = lastSpikeAlertMs[devId] ?: 0L
-                    if ((ppmSpike || suddenJump) && (nowMs - lastSpikeAt) >= 30_000L) {
+                    if ((ppmSpike || suddenJump) && (nowMs - lastSpikeAt) >= KaltaNotificationHelper.ALERT_COOLDOWN_MS) {
                         val fromVal = if (ppmSpike && ppmSpikeFrom > 0) ppmSpikeFrom else (prevPpm ?: ppm)
                         val toVal = if (ppmSpike && (ppmSpikeTo > 0 || ppmSpikeFrom > 0)) ppmSpikeTo else ppm
                         val diffVal = abs(toVal - fromVal)
                         lastSpikeAlertMs[devId] = nowMs
                         notifyAlert(
                             devId = devId,
+                            alertKey = "ppm_spike",
                             title = "Lonjakan TDS tidak normal",
                             body = "$devName: Perubahan mendadak dari $fromVal ppm ke $toVal ppm (selisih $diffVal ppm). Periksa sensor TDS atau kondisi larutan.",
                             type = "sensor",
@@ -441,6 +470,7 @@ class KaltaMonitorService : Service() {
                     if (prevIncident != incidentCode) {
                         notifyAlert(
                             devId = devId,
+                            alertKey = "offline",
                             title = "Perangkat tidak terhubung",
                             body = "$devName tidak mengirim data. Periksa daya dan koneksi WiFi ESP32-S3.",
                             type = "offline",
@@ -449,8 +479,10 @@ class KaltaMonitorService : Service() {
                     }
                 } else {
                     if (prevIncident == "offline") {
-                        notifyAlert(
-                            devId = devId,
+                        // Catat ke riwayat aplikasi tanpa membunyikan spam notifikasi sistem
+                        KaltaNotificationHelper.enqueueBackgroundNotification(
+                            context = this,
+                            deviceId = devId,
                             title = "Perangkat kembali terhubung",
                             body = "$devName kembali online dan mengirim telemetri.",
                             type = "offline",
@@ -463,6 +495,7 @@ class KaltaMonitorService : Service() {
                         if (prevIncident != incidentCode) {
                             notifyAlert(
                                 devId = devId,
+                                alertKey = "water_low",
                                 title = "Level air tandon RENDAH",
                                 body = "$devName: Sensor pelampung mendeteksi Air Habis. Pompa autodosing dikunci.",
                                 type = "sensor",
@@ -474,6 +507,7 @@ class KaltaMonitorService : Service() {
                         if (prevIncident != incidentCode) {
                             notifyAlert(
                                 devId = devId,
+                                alertKey = "dry_probe",
                                 title = "Probe TDS terangkat / kering",
                                 body = "$devName: Pembacaan TDS di bawah 20 ppm. Periksa apakah probe terendam di larutan; dosing dijeda.",
                                 type = "sensor",
@@ -485,6 +519,7 @@ class KaltaMonitorService : Service() {
                         if (prevIncident != incidentCode) {
                             notifyAlert(
                                 devId = devId,
+                                alertKey = "dosing_locked",
                                 title = "Dosing dikunci — cek jerigen A/B",
                                 body = "$devName: PPM tidak kunjung naik setelah 10 siklus dosing. Periksa stok nutrisi A/B atau selang pompa.",
                                 type = "sensor",
@@ -496,6 +531,7 @@ class KaltaMonitorService : Service() {
                         if (prevIncident != incidentCode) {
                             notifyAlert(
                                 devId = devId,
+                                alertKey = "ppm_high",
                                 title = "Nutrisi melebihi batas atas",
                                 body = "$devName: Pembacaan $ppm ppm melampaui batas $maxPpm ppm.",
                                 type = "sensor",
@@ -507,6 +543,7 @@ class KaltaMonitorService : Service() {
                         if (prevIncident != incidentCode) {
                             notifyAlert(
                                 devId = devId,
+                                alertKey = "ppm_low",
                                 title = "Nutrisi di bawah batas bawah",
                                 body = "$devName: Pembacaan $ppm ppm di bawah batas $minPpm ppm.",
                                 type = "sensor",
@@ -518,6 +555,7 @@ class KaltaMonitorService : Service() {
                         if (prevIncident != incidentCode) {
                             notifyAlert(
                                 devId = devId,
+                                alertKey = "temp_out",
                                 title = "Suhu larutan di luar ambang batas",
                                 body = String.format(
                                     "%s: Suhu %.1f °C di luar rentang %.1f–%.1f °C.",
@@ -539,13 +577,17 @@ class KaltaMonitorService : Service() {
 
     private fun notifyAlert(
         devId: String,
+        alertKey: String,
         title: String,
         body: String,
         type: String,
         severity: String
     ) {
+        if (!KaltaNotificationHelper.canNotifyAndRecord(this, devId, alertKey)) {
+            return
+        }
         val isCritical = severity == "critical"
-        val notifId = (++notifCounter) + (devId.hashCode() and 0xFF)
+        val notifId = KaltaNotificationHelper.stableNotifId(devId, alertKey)
         KaltaNotificationHelper.showAlertNotification(
             context = this,
             id = notifId,
