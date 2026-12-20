@@ -1,12 +1,58 @@
+class CalibrationPoint {
+  const CalibrationPoint({
+    required this.referencePpm,
+    required this.livePpm,
+    required this.va0,
+    required this.v25,
+    required this.tempC,
+    required this.recordedAt,
+  });
+
+  final double referencePpm;
+  final double livePpm;
+  final double va0;
+  final double v25;
+  final double tempC;
+  final DateTime recordedAt;
+
+  Map<String, dynamic> toJson() => {
+        'referencePpm': referencePpm,
+        'livePpm': livePpm,
+        'va0': va0,
+        'v25': v25,
+        'tempC': tempC,
+        'recordedAt': recordedAt.toIso8601String(),
+      };
+
+  factory CalibrationPoint.fromJson(Map<String, dynamic> json) =>
+      CalibrationPoint(
+        referencePpm: (json['referencePpm'] as num).toDouble(),
+        livePpm: (json['livePpm'] as num?)?.toDouble() ?? 0.0,
+        va0: (json['va0'] as num?)?.toDouble() ?? 0.0,
+        v25: (json['v25'] as num?)?.toDouble() ?? 0.0,
+        tempC: (json['tempC'] as num?)?.toDouble() ?? 25.0,
+        recordedAt: json['recordedAt'] != null
+            ? DateTime.parse(json['recordedAt'] as String)
+            : DateTime.now(),
+      );
+}
+
 class CalibrationValue {
   const CalibrationValue({
     required this.reference,
     required this.scale,
     required this.observed,
     required this.token,
-    this.adcMv = 1482.5,
-    this.tempC = 26.5,
-    this.factor = 1.042,
+    this.adcMv = 0.0,
+    this.tempC = 25.0,
+    this.factor = 1.0,
+    this.mode = 'factor',
+    this.ratA,
+    this.ratB,
+    this.ratC,
+    this.rSquared,
+    this.mape,
+    this.points = const [],
   });
 
   final double reference;
@@ -16,9 +62,25 @@ class CalibrationValue {
   final double adcMv;
   final double tempC;
   final double factor;
+  final String mode; // 'factor' atau 'rational'
+  final double? ratA;
+  final double? ratB;
+  final double? ratC;
+  final double? rSquared;
+  final double? mape;
+  final List<CalibrationPoint> points;
 
-  String get formattedSummary =>
-      'Standar ${reference == reference.roundToDouble() ? reference.round() : reference.toStringAsFixed(2)} ppm · Skala $scale · $token';
+  bool get isRational =>
+      mode == 'rational' && ratA != null && ratB != null && ratC != null;
+
+  String get formattedSummary {
+    if (isRational) {
+      final r2Txt = rSquared != null ? rSquared!.toStringAsFixed(4) : '—';
+      final mapeTxt = mape != null ? '${mape!.toStringAsFixed(2)}%' : '—';
+      return 'Model Rasional ${points.length}-titik · R² $r2Txt · MAPE $mapeTxt · Skala $scale';
+    }
+    return 'Standar ${reference == reference.roundToDouble() ? reference.round() : reference.toStringAsFixed(2)} ppm · Skala $scale · $token';
+  }
 
   Map<String, dynamic> toJson() => {
         'reference': reference,
@@ -28,6 +90,14 @@ class CalibrationValue {
         'adcMv': adcMv,
         'tempC': tempC,
         'factor': factor,
+        'mode': mode,
+        if (ratA != null) 'ratA': ratA,
+        if (ratB != null) 'ratB': ratB,
+        if (ratC != null) 'ratC': ratC,
+        if (rSquared != null) 'rSquared': rSquared,
+        if (mape != null) 'mape': mape,
+        if (points.isNotEmpty)
+          'points': points.map((p) => p.toJson()).toList(),
       };
 
   factory CalibrationValue.fromJson(Map<String, dynamic> json) =>
@@ -35,10 +105,19 @@ class CalibrationValue {
         reference: (json['reference'] as num).toDouble(),
         scale: json['scale'] as String,
         observed: (json['observed'] as num).toDouble(),
-        token: json['token'] as String? ?? 'Koefisien contoh dari ESP',
-        adcMv: (json['adcMv'] as num?)?.toDouble() ?? 1482.5,
-        tempC: (json['tempC'] as num?)?.toDouble() ?? 26.5,
-        factor: (json['factor'] as num?)?.toDouble() ?? 1.042,
+        token: json['token'] as String? ?? 'Parameter ESP32-S3',
+        adcMv: (json['adcMv'] as num?)?.toDouble() ?? 0.0,
+        tempC: (json['tempC'] as num?)?.toDouble() ?? 25.0,
+        factor: (json['factor'] as num?)?.toDouble() ?? 1.0,
+        mode: json['mode'] as String? ?? 'factor',
+        ratA: (json['ratA'] as num?)?.toDouble(),
+        ratB: (json['ratB'] as num?)?.toDouble(),
+        ratC: (json['ratC'] as num?)?.toDouble(),
+        rSquared: (json['rSquared'] as num?)?.toDouble(),
+        mape: (json['mape'] as num?)?.toDouble(),
+        points: (json['points'] as List<dynamic>? ?? [])
+            .map((e) => CalibrationPoint.fromJson(e as Map<String, dynamic>))
+            .toList(),
       );
 }
 

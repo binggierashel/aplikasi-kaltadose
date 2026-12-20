@@ -270,16 +270,31 @@ class FirebaseRtdbService {
     required double factor,
     required double reference,
     required String scale,
+    String mode = 'factor',
+    double? ratA,
+    double? ratB,
+    double? ratC,
+    double? rSquared,
   }) {
-    return _request('PATCH', '/devices/$deviceId/calibration', body: {
+    final body = <String, dynamic>{
       'requestId': requestId,
       'status': 'pending',
+      'mode': mode,
       'factor': factor,
       'reference': reference,
       'scale': scale,
       'ackRequestId': '',
       'ackStatus': '',
-    });
+    };
+    if (mode == 'rational' && ratA != null && ratB != null && ratC != null) {
+      body['ratA'] = double.parse(ratA.toStringAsFixed(6));
+      body['ratB'] = double.parse(ratB.toStringAsFixed(6));
+      body['ratC'] = double.parse(ratC.toStringAsFixed(8));
+      if (rSquared != null) {
+        body['rSquared'] = double.parse(rSquared.toStringAsFixed(6));
+      }
+    }
+    return _request('PATCH', '/devices/$deviceId/calibration', body: body);
   }
 
   Future<FirebaseResponse> pushTelemetry(IoTDevice device) {

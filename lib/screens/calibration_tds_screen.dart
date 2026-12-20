@@ -2,12 +2,16 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/theme/app_theme.dart';
 import '../core/utils/formatters.dart';
+import '../core/utils/rational_calibration.dart';
 import '../core/widgets/device_selector.dart';
 import '../core/widgets/kalta_card.dart';
 import '../core/widgets/notice_banner.dart';
 import '../core/widgets/status_badge.dart';
+import '../models/calibration_model.dart';
 import '../models/device_model.dart';
 import '../state/app_state_scope.dart';
+
+enum _CalWizardMode { rational4, factor1 }
 
 class CalibrationTdsScreen extends StatefulWidget {
   const CalibrationTdsScreen({
@@ -23,10 +27,14 @@ class CalibrationTdsScreen extends StatefulWidget {
 
 class _CalibrationTdsScreenState extends State<CalibrationTdsScreen> {
   final _referenceCtrl = TextEditingController();
-  String _scale = '';
+  _CalWizardMode _wizardMode = _CalWizardMode.rational4;
+  String _scale = '500';
   bool _probeReady = false;
   String? _error;
   String? _syncedDeviceId;
+  final List<CalibrationPoint> _recordedPoints = [];
+
+  static const List<int> _presetPpms = [500, 1000, 1500, 2000];
 
   @override
   void dispose() {
@@ -38,22 +46,122 @@ class _CalibrationTdsScreenState extends State<CalibrationTdsScreen> {
     if (device == null) return;
     if (_syncedDeviceId != device.id) {
       _syncedDeviceId = device.id;
+      _recordedPoints.clear();
       final candidate = device.calibration.draft?.value ??
           device.calibration.pending?.value;
       if (candidate != null) {
         _referenceCtrl.text = candidate.reference.toString();
-        _scale = candidate.scale;
+        _scale = candidate.scale.isNotEmpty ? candidate.scale : '500';
         _probeReady = true;
+        _wizardMode = candidate.isRational
+            ? _CalWizardMode.rational4
+            : _CalWizardMode.factor1;
+        if (candidate.points.isNotEmpty) {
+          _recordedPoints.addAll(candidate.points);
+        }
       } else {
         _referenceCtrl.clear();
-        _scale = '';
+        _scale = '500';
         _probeReady = false;
       }
       _error = null;
     }
   }
 
-  void _captureSample(IoTDevice device) {
+  /// Hitung V25 dari VA0 & suhu jika telemetry belum mengirim tdsV25 terpisah.
+  double _resolveV25(IoTDevice device) {
+    if (device.tdsV25 > 0) return device.tdsV25;
+    if (device.tdsVoltage > 0) {
+      final t = device.temp > 0 ? device.temp : 25.0;
+      final coeff = 1.0 + 0.02 * (t - 25.0);
+      return coeff > 0.1 ? device.tdsVoltage / coeff : device.tdsVoltage;
+    }
+    return 0.0;
+  }
+
+  void _recordRationalPoint(IoTDevice device) {
+    FocusScope.of(context).unfocus();
+    final ref = double.tryParse(_referenceCtrl.text.trim().replaceAll(',', '.'));
+    if (ref == null || ref <= 0 || ref > 10000) {
+      setState(() =>
+          _error = 'Masukkan nilai larutan standar yang valid (0,01–10.000 ppm).');
+      return;
+    }
+    if (!_probeReady) {
+      setState(() => _error =
+          'Centang konfirmasi probe sudah bersih & pembacaan live sudah stabil.');
+      return;
+    }
+    final state = AppStateScope.read(context);
+    final isDummy = state.isDummyDevice(device.id);
+    final va0Live = device.tdsVoltage;
+    final v25Live = _resolveV25(device);
+    final tempLive = device.temp > 0 ? device.temp : 25.0;
+    final livePpm = device.ppm.toDouble();
+
+    if (!isDummy && (va0Live <= 0 || v25Live <= 0)) {
+      setState(() => _error =
+          'Data tegangan live (VA0/V25) dari ESP32-S3 belum masuk. Pastikan firmware terbaru sudah terpasang & online.');
+      return;
+    }
+
+    // Jika perangkat dummy belum mengirim tegangan, turunkan contoh V25 realistis
+    final finalVa0 = va0Live > 0
+        ? va0Live
+        : ((ref / 500.0).clamp(0.1, 2.24));
+    final finalV25 = v25Live > 0
+        ? v25Live
+        : (finalVa0 / (1.0 + 0.02 * (tempLive - 25.0)));
+
+    final point = CalibrationPoint(
+      referencePpm: ref,
+      livePpm: livePpm,
+      va0: finalVa0,
+      v25: finalV25,
+      tempC: tempLive,
+      recordedAt: DateTime.now(),
+    );
+
+    setState(() {
+      _recordedPoints.add(point);
+      _error = null;
+      _probeReady = false;
+      // Isi saran preset titik berikutnya secara otomatis agar alur cepat
+      if (_recordedPoints.length < _presetPpms.length) {
+        _referenceCtrl.text = _presetPpms[_recordedPoints.length].toString();
+      } else {
+        _referenceCtrl.clear();
+      }
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Titik ${_recordedPoints.length} terekam: Acuan ${ref.toStringAsFixed(0)} ppm · Live ${livePpm.toStringAsFixed(0)} ppm · V25 ${finalV25.toStringAsFixed(4)} V',
+        ),
+      ),
+    );
+  }
+
+  void _prepareRationalDraft(IoTDevice device) {
+    FocusScope.of(context).unfocus();
+    final state = AppStateScope.read(context);
+    final res = state.captureRationalCalibrationDraft(
+      deviceId: device.id,
+      points: _recordedPoints,
+      scale: _scale,
+    );
+    if (!res.ok) {
+      setState(() => _error = res.message);
+      return;
+    }
+    setState(() => _error = null);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(res.message)),
+    );
+  }
+
+  void _captureFactorSample(IoTDevice device) {
     FocusScope.of(context).unfocus();
     final ref = double.tryParse(_referenceCtrl.text.trim().replaceAll(',', '.'));
     if (ref == null) {
@@ -96,6 +204,7 @@ class _CalibrationTdsScreenState extends State<CalibrationTdsScreen> {
         cal.pending != null ||
         cal.draft != null;
     final theme = Theme.of(context);
+    final v25Live = _resolveV25(device);
 
     final reqNotice = !device.online
         ? const NoticeBanner(
@@ -110,8 +219,12 @@ class _CalibrationTdsScreenState extends State<CalibrationTdsScreen> {
               )
             : const NoticeBanner(
                 text:
-                    'Mode perawatan aktif. Pastikan probe TDS tercelup pada larutan standar dan stabil sebelum mengambil pembacaan.',
+                    'Mode perawatan aktif. Pantau pembacaan live di bawah hingga stabil sebelum merekam tiap titik.',
               );
+
+    // Hitung preview regresi langsung jika sudah ada >= 3 titik
+    final RationalFitResult? liveFit =
+        _recordedPoints.length >= 3 ? fitRationalModel(_recordedPoints) : null;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -121,7 +234,7 @@ class _CalibrationTdsScreenState extends State<CalibrationTdsScreen> {
         KaltaPageHeader(
           title: 'Kalibrasi sensor TDS',
           subtitle:
-              'Owner dan Petani dapat melakukan kalibrasi perangkat yang dipilih.',
+              'Kalibrasi 4-titik (Model Rasional) atau koreksi cepat 1-titik dengan pembacaan live ESP32-S3.',
           action: DeviceSelectorRow(
             devices: state.devices,
             selectedId: device.id,
@@ -136,31 +249,222 @@ class _CalibrationTdsScreenState extends State<CalibrationTdsScreen> {
         reqNotice,
         const SizedBox(height: 14),
 
-        // Form Card: Siapkan larutan standar
+        // ---------------------------------------------------------
+        // LIVE SENSOR CARD (muncul terus & update otomatis dari ESP)
+        // ---------------------------------------------------------
         KaltaCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Siapkan larutan standar', style: theme.textTheme.titleLarge),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text('Pembacaan live sensor', style: theme.textTheme.titleLarge),
+                  StatusBadge(
+                    label: device.calMode == 'rational'
+                        ? 'Model Rasional'
+                        : 'DFRobot',
+                    tone: BadgeTone.mint,
+                  ),
+                ],
+              ),
               const SizedBox(height: 14),
-              const _NumberedStep(
-                index: '1.',
-                text:
-                    'Bersihkan probe sesuai petunjuk produsen dan bilas dengan air deionisasi.',
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(
+                    device.online ? '${device.ppm}' : '—',
+                    style: AppFonts.manrope(
+                      fontSize: 38,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -1.0,
+                      color: AppColors.forest,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 7),
+                    child: Text(
+                      'ppm (live)',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: _LiveMetricBox(
+                      label: 'Suhu DS18B20',
+                      value: device.online
+                          ? '${AppFormatters.decimal(device.temp)} °C'
+                          : '—',
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _LiveMetricBox(
+                      label: 'VA0 (Mentah)',
+                      value: device.online && device.tdsVoltage > 0
+                          ? '${device.tdsVoltage.toStringAsFixed(4)} V'
+                          : '—',
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _LiveMetricBox(
+                      label: 'V25 (Terkoreksi)',
+                      value: device.online && v25Live > 0
+                          ? '${v25Live.toStringAsFixed(4)} V'
+                          : '—',
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 10),
-              const _NumberedStep(
-                index: '2.',
-                text:
-                    'Masukkan probe ke larutan standar yang sesuai sensor. Tunggu suhu dan pembacaan stabil.',
+              Text(
+                device.calMode == 'rational'
+                    ? 'Aktif di ESP: a=${device.ratA.toStringAsFixed(2)} · b=${device.ratB.toStringAsFixed(2)} · c=${device.ratC.toStringAsFixed(5)} · faktor=${device.tdsFactor.toStringAsFixed(3)}'
+                    : 'Aktif di ESP: DFRobot bawaan · faktor=${device.tdsFactor.toStringAsFixed(3)}',
+                style: theme.textTheme.labelSmall,
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // ---------------------------------------------------------
+        // MODE SELECTOR: 4-Titik (Model Rasional) vs 1-Titik Cepat
+        // ---------------------------------------------------------
+        Container(
+          padding: const EdgeInsets.all(4),
+          decoration: BoxDecoration(
+            color: AppColors.paper,
+            borderRadius: BorderRadius.circular(11),
+            border: Border.all(color: AppColors.line),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: _ModeTabButton(
+                  label: '4-Titik (Model Rasional)',
+                  selected: _wizardMode == _CalWizardMode.rational4,
+                  onTap: guardBlocked
+                      ? null
+                      : () => setState(() {
+                            _wizardMode = _CalWizardMode.rational4;
+                            _error = null;
+                          }),
+                ),
+              ),
+              const SizedBox(width: 4),
+              Expanded(
+                child: _ModeTabButton(
+                  label: '1-Titik (Faktor Cepat)',
+                  selected: _wizardMode == _CalWizardMode.factor1,
+                  onTap: guardBlocked
+                      ? null
+                      : () => setState(() {
+                            _wizardMode = _CalWizardMode.factor1;
+                            _error = null;
+                          }),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // ---------------------------------------------------------
+        // FORM KALIBRASI
+        // ---------------------------------------------------------
+        KaltaCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                _wizardMode == _CalWizardMode.rational4
+                    ? 'Wizard Kalibrasi 4-Titik (Model Rasional)'
+                    : 'Kalibrasi Cepat 1-Titik (tdsCalFactor)',
+                style: theme.textTheme.titleLarge,
               ),
               const SizedBox(height: 10),
-              const _NumberedStep(
-                index: '3.',
-                text:
-                    'Masukkan nilai standar pada skala PPM yang cocok. Jangan gunakan nilai nutrisi tandon sebagai acuan.',
-              ),
-              const SizedBox(height: 20),
+              if (_wizardMode == _CalWizardMode.rational4) ...[
+                const _NumberedStep(
+                  index: '1.',
+                  text:
+                      'Celupkan probe ke larutan 1 (mis. 500 ppm), tunggu PPM & V25 live stabil, lalu tekan Rekam Titik.',
+                ),
+                const SizedBox(height: 6),
+                const _NumberedStep(
+                  index: '2.',
+                  text:
+                      'Bilas probe dan ulangi sampai 4 titik lengkap (mis. 500 → 1000 → 1500 → 2000 ppm).',
+                ),
+                const SizedBox(height: 6),
+                const _NumberedStep(
+                  index: '3.',
+                  text:
+                      'Setelah 4 titik terkumpul, tekan Hitung & Siapkan Model Rasional lalu kirim ke ESP32-S3.',
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  'Pilih cepat atau ketik nilai acuan (ppm):',
+                  style: theme.textTheme.labelSmall,
+                ),
+                const SizedBox(height: 7),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: _presetPpms.map((p) {
+                    return InkWell(
+                      onTap: guardBlocked
+                          ? null
+                          : () => setState(() {
+                                _referenceCtrl.text = p.toString();
+                                _error = null;
+                              }),
+                      borderRadius: BorderRadius.circular(8),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: _referenceCtrl.text.trim() == p.toString()
+                              ? AppColors.mint
+                              : AppColors.paper,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: _referenceCtrl.text.trim() == p.toString()
+                                ? AppColors.forest
+                                : AppColors.inputBorder,
+                          ),
+                        ),
+                        child: Text(
+                          '$p ppm',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: _referenceCtrl.text.trim() == p.toString()
+                                ? AppColors.forest
+                                : AppColors.ink,
+                          ),
+                        ),
+                      ),
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 14),
+              ] else ...[
+                const _NumberedStep(
+                  index: '1.',
+                  text:
+                      'Celupkan probe ke 1 larutan standar, tunggu angka PPM live stabil, lalu tekan Ambil pembacaan live.',
+                ),
+                const SizedBox(height: 12),
+              ],
 
               Text(
                 'Nilai larutan standar (ppm)',
@@ -174,21 +478,15 @@ class _CalibrationTdsScreenState extends State<CalibrationTdsScreen> {
                   decimal: true,
                 ),
                 decoration: InputDecoration(
-                  hintText: 'Contoh: 1000 atau 1413',
+                  hintText: _wizardMode == _CalWizardMode.rational4
+                      ? 'Contoh: 500, 1000, 1500, atau 2000'
+                      : 'Contoh: 1000 atau 1413',
                   fillColor: guardBlocked ? AppColors.paper : AppColors.white,
                 ),
               ),
-              const SizedBox(height: 5),
-              Text(
-                'Gunakan nilai pada sertifikat/label standar (0,01–10.000 ppm).',
-                style: theme.textTheme.labelSmall,
-              ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 14),
 
-              Text(
-                'Skala konversi PPM',
-                style: theme.textTheme.labelLarge,
-              ),
+              Text('Skala konversi PPM', style: theme.textTheme.labelLarge),
               const SizedBox(height: 7),
               Container(
                 width: double.infinity,
@@ -203,23 +501,14 @@ class _CalibrationTdsScreenState extends State<CalibrationTdsScreen> {
                     value: _scale,
                     isExpanded: true,
                     items: const [
-                      DropdownMenuItem(
-                        value: '',
-                        child: Text('Pilih sesuai sensor / standar'),
-                      ),
-                      DropdownMenuItem(value: '500', child: Text('500 (NaCl)')),
+                      DropdownMenuItem(value: '500', child: Text('500 (NaCl — Standar DFRobot)')),
                       DropdownMenuItem(value: '700', child: Text('700 (KCl)')),
                     ],
                     onChanged: guardBlocked
                         ? null
-                        : (v) => setState(() => _scale = v ?? ''),
+                        : (v) => setState(() => _scale = v ?? '500'),
                   ),
                 ),
-              ),
-              const SizedBox(height: 5),
-              Text(
-                'Skala dan kompensasi suhu mengikuti sensor yang benar-benar digunakan.',
-                style: theme.textTheme.labelSmall,
               ),
               const SizedBox(height: 14),
 
@@ -247,7 +536,7 @@ class _CalibrationTdsScreenState extends State<CalibrationTdsScreen> {
                       const SizedBox(width: 10),
                       const Expanded(
                         child: Text(
-                          'Probe sudah disiapkan dan pembacaan stabil (konfirmasi pengguna).',
+                          'Probe sudah bersih/dibilas dan pembacaan live sudah stabil.',
                           style: TextStyle(fontSize: 12, height: 1.5),
                         ),
                       ),
@@ -266,82 +555,182 @@ class _CalibrationTdsScreenState extends State<CalibrationTdsScreen> {
 
               const SizedBox(height: 16),
               const Divider(),
-              const SizedBox(height: 16),
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  onPressed: guardBlocked ? null : () => _captureSample(device),
-                  child: const Text('Ambil pembacaan sensor'),
+              const SizedBox(height: 14),
+
+              if (_wizardMode == _CalWizardMode.rational4)
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    onPressed:
+                        guardBlocked ? null : () => _recordRationalPoint(device),
+                    icon: const Icon(Icons.add_circle_outline_rounded, size: 18),
+                    label: Text(
+                      'Rekam Titik ${_recordedPoints.length + 1} (Live: ${device.online ? "${device.ppm} ppm" : "—"})',
+                    ),
+                  ),
+                )
+              else
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton(
+                    onPressed:
+                        guardBlocked ? null : () => _captureFactorSample(device),
+                    child: Text(
+                      'Ambil pembacaan live (${device.online ? "${device.ppm} ppm" : "—"})',
+                    ),
+                  ),
                 ),
-              ),
             ],
           ),
         ),
-        const SizedBox(height: 14),
 
-        // Pembacaan Kalibrasi Card
-        KaltaCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Pembacaan kalibrasi', style: theme.textTheme.titleLarge),
-              const SizedBox(height: 18),
-              Text(
-                cal.draft != null
-                    ? AppFormatters.decimal(cal.draft!.value.observed, digits: 2)
-                    : (cal.pending != null
-                        ? AppFormatters.decimal(
-                            cal.pending!.value.observed,
-                            digits: 2,
-                          )
-                        : '—'),
-                style: AppFonts.manrope(
-                  fontSize: 36,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -1.0,
-                  color: AppColors.ink,
+        // ---------------------------------------------------------
+        // DAFTAR TITIK TEREKAM (langsung tampil tiap rekam 1 titik!)
+        // ---------------------------------------------------------
+        if (_wizardMode == _CalWizardMode.rational4 &&
+            _recordedPoints.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          KaltaCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                KaltaSectionHead(
+                  title: 'Titik Kalibrasi Terekam (${_recordedPoints.length}/4)',
+                  subtitle:
+                      'Setiap titik langsung menyimpan snapshot PPM live, suhu, VA0, dan V25.',
+                  trailing: !guardBlocked
+                      ? TextButton(
+                          onPressed: () => setState(() {
+                            _recordedPoints.clear();
+                            _error = null;
+                          }),
+                          child: const Text(
+                            'Reset',
+                            style: TextStyle(color: AppColors.red, fontSize: 12),
+                          ),
+                        )
+                      : null,
                 ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'ppm',
-                style: theme.textTheme.bodySmall,
-              ),
-              if (cal.draft != null || cal.pending != null) ...[
-                const SizedBox(height: 12),
-                Builder(
-                  builder: (_) {
-                    final v = (cal.draft?.value ?? cal.pending!.value);
-                    return Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: AppColors.paper,
-                        borderRadius: BorderRadius.circular(9),
-                      ),
-                      child: Text(
-                        'ADC ADS1115: ${AppFormatters.decimal(v.adcMv)} mV · Suhu DS18B20: ${AppFormatters.decimal(v.tempC)} °C · Faktor koreksi: ${v.factor.toStringAsFixed(3)}',
-                        style: const TextStyle(
-                          fontSize: 11.5,
-                          color: AppColors.ink,
-                          height: 1.5,
+                const SizedBox(height: 10),
+                ...List.generate(_recordedPoints.length, (idx) {
+                  final p = _recordedPoints[idx];
+                  final errLive = p.referencePpm > 0
+                      ? ((p.livePpm - p.referencePpm).abs() / p.referencePpm) * 100
+                      : 0.0;
+                  final predTxt = (liveFit != null &&
+                          liveFit.ok &&
+                          idx < liveFit.predicted.length)
+                      ? ' · Prediksi baru: ${liveFit.predicted[idx].toStringAsFixed(1)} ppm (${liveFit.errorsPct[idx].toStringAsFixed(2)}%)'
+                      : '';
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.all(11),
+                    decoration: BoxDecoration(
+                      color: AppColors.paper,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: AppColors.line),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Titik ${idx + 1} · Acuan ${p.referencePpm.toStringAsFixed(0)} ppm  |  Live saat rekam: ${p.livePpm.toStringAsFixed(0)} ppm (selisih ${errLive.toStringAsFixed(1)}%)',
+                                style: const TextStyle(
+                                  fontSize: 12.2,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.ink,
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                'VA0: ${p.va0.toStringAsFixed(4)} V · V25: ${p.v25.toStringAsFixed(4)} V · Suhu: ${p.tempC.toStringAsFixed(1)} °C$predTxt',
+                                style: const TextStyle(
+                                  fontSize: 11.2,
+                                  color: AppColors.muted,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
+                        if (!guardBlocked)
+                          IconButton(
+                            onPressed: () => setState(() {
+                              _recordedPoints.removeAt(idx);
+                              _error = null;
+                            }),
+                            icon: const Icon(
+                              Icons.close_rounded,
+                              size: 18,
+                              color: AppColors.red,
+                            ),
+                            tooltip: 'Hapus titik',
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(),
+                          ),
+                      ],
+                    ),
+                  );
+                }),
+
+                // Live Preview Hasil Regresi Model Rasional
+                if (liveFit != null) ...[
+                  const SizedBox(height: 6),
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: liveFit.ok ? AppColors.mint : AppColors.redBg,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      liveFit.ok
+                          ? 'Preview Model Rasional (${_recordedPoints.length}-titik):\n'
+                              'a = ${liveFit.a.toStringAsFixed(4)} · b = ${liveFit.b.toStringAsFixed(4)} · c = ${liveFit.c.toStringAsFixed(6)}\n'
+                              'R² = ${liveFit.rSquared.toStringAsFixed(4)} · MAPE fitting = ${liveFit.mape.toStringAsFixed(2)}%'
+                          : liveFit.error,
+                      style: TextStyle(
+                        fontSize: 11.8,
+                        height: 1.45,
+                        fontWeight: FontWeight.w600,
+                        color: liveFit.ok ? AppColors.forest : AppColors.red,
                       ),
-                    );
-                  },
-                ),
+                    ),
+                  ),
+                ],
+
+                if (_recordedPoints.length < 3) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    'Rekam minimal ${4 - _recordedPoints.length} titik lagi agar 4 titik lengkap (minimal 3 titik untuk menghitung a, b, c).',
+                    style: theme.textTheme.labelSmall,
+                  ),
+                ],
+
+                if (!guardBlocked && _recordedPoints.length >= 3) ...[
+                  const SizedBox(height: 12),
+                  ElevatedButton.icon(
+                    onPressed: (liveFit != null && liveFit.ok)
+                        ? () => _prepareRationalDraft(device)
+                        : null,
+                    icon: const Icon(Icons.functions_rounded, size: 18),
+                    label: Text(
+                      _recordedPoints.length >= 4
+                          ? 'Hitung & Siapkan Model Rasional (${_recordedPoints.length} titik)'
+                          : 'Hitung dengan ${_recordedPoints.length} titik (disarankan 4)',
+                    ),
+                  ),
+                ],
               ],
-              const SizedBox(height: 12),
-              Text(
-                'Nilai ini bukan pembacaan tandon. Pada perangkat nyata, ESP32-S3 membaca tegangan rata-rata ADS1115 dan suhu DS18B20 sebelum menyimpan faktor ke NVS.',
-                style: theme.textTheme.bodySmall,
-              ),
-            ],
+            ),
           ),
-        ),
+        ],
+
         const SizedBox(height: 14),
 
-        // Workflow panel: Draft / Pending / Result
+        // Workflow panel: Pending / Draft / Result
         if (cal.pending != null)
           KaltaCard(
             child: Column(
@@ -366,7 +755,7 @@ class _CalibrationTdsScreenState extends State<CalibrationTdsScreen> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'Menunggu konfirmasi penyimpanan NVS dari ESP32-S3 melalui Firebase.',
+                  cal.pending!.value.formattedSummary,
                   style: theme.textTheme.bodySmall,
                 ),
                 const SizedBox(height: 14),
@@ -378,11 +767,6 @@ class _CalibrationTdsScreenState extends State<CalibrationTdsScreen> {
                     );
                   },
                   child: const Text('Batalkan / Tandai timeout'),
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  'Konfirmasi harus sesuai ID perintah dan ID perangkat; tidak boleh dianggap berhasil hanya karena aplikasi mengirim perintah.',
-                  style: theme.textTheme.labelSmall,
                 ),
               ],
             ),
@@ -400,12 +784,28 @@ class _CalibrationTdsScreenState extends State<CalibrationTdsScreen> {
                   ),
                 ),
                 const SizedBox(height: 14),
-                Text('Sensor TDS', style: theme.textTheme.titleLarge),
+                Text(
+                  cal.draft!.value.isRational
+                      ? 'Model Rasional siap dikirim ke ESP32-S3'
+                      : 'Faktor kalibrasi siap dikirim',
+                  style: theme.textTheme.titleLarge,
+                ),
                 const SizedBox(height: 6),
                 Text(
                   cal.draft!.value.formattedSummary,
                   style: theme.textTheme.bodySmall,
                 ),
+                if (cal.draft!.value.isRational) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    'a = ${cal.draft!.value.ratA!.toStringAsFixed(4)} · b = ${cal.draft!.value.ratB!.toStringAsFixed(4)} · c = ${cal.draft!.value.ratC!.toStringAsFixed(6)}',
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      color: AppColors.forest,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 14),
                 ElevatedButton.icon(
                   onPressed: () {
@@ -429,7 +829,7 @@ class _CalibrationTdsScreenState extends State<CalibrationTdsScreen> {
                 ),
                 const SizedBox(height: 12),
                 Text(
-                  'Nilai ini belum menjadi parameter aktif sampai ESP memberikan konfirmasi penyimpanan.',
+                  'Nilai ini belum menjadi parameter aktif sampai ESP memberikan konfirmasi penyimpanan NVS.',
                   style: theme.textTheme.labelSmall,
                 ),
               ],
@@ -464,7 +864,7 @@ class _CalibrationTdsScreenState extends State<CalibrationTdsScreen> {
                 ),
                 const SizedBox(height: 12),
                 Text(
-                  'Ukur larutan standar acuan, periksa kestabilan dan toleransi pembacaan sensor, lalu catat hasil verifikasi di bawah.',
+                  'Ukur larutan standar acuan baru, periksa kestabilan pembacaan live, lalu catat hasil verifikasi di bawah.',
                   style: theme.textTheme.bodySmall,
                 ),
                 const SizedBox(height: 14),
@@ -515,6 +915,80 @@ class _CalibrationTdsScreenState extends State<CalibrationTdsScreen> {
   }
 }
 
+class _LiveMetricBox extends StatelessWidget {
+  const _LiveMetricBox({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+      decoration: BoxDecoration(
+        color: AppColors.paper,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: AppColors.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: const TextStyle(fontSize: 10.5, color: AppColors.muted),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            value,
+            style: const TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
+              color: AppColors.ink,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ModeTabButton extends StatelessWidget {
+  const _ModeTabButton({
+    required this.label,
+    required this.selected,
+    this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 8),
+        decoration: BoxDecoration(
+          color: selected ? AppColors.white : Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
+          border: selected ? Border.all(color: AppColors.line) : null,
+        ),
+        child: Text(
+          label,
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            fontSize: 11.8,
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            color: selected ? AppColors.forest : AppColors.muted,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _NumberedStep extends StatelessWidget {
   const _NumberedStep({required this.index, required this.text});
 
@@ -541,9 +1015,9 @@ class _NumberedStep extends StatelessWidget {
           child: Text(
             text,
             style: const TextStyle(
-              fontSize: 12.5,
+              fontSize: 12.2,
               color: AppColors.muted,
-              height: 1.6,
+              height: 1.5,
             ),
           ),
         ),

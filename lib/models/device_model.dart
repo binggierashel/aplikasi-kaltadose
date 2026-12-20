@@ -137,6 +137,13 @@ class IoTDevice {
     this.ipAddress,
     this.otaUrl,
     this.wifiMode,
+    this.tdsVoltage = 0.0,
+    this.tdsV25 = 0.0,
+    this.calMode = 'rational',
+    this.tdsFactor = 1.0,
+    this.ratA = 441.427828,
+    this.ratB = -192.336753,
+    this.ratC = 0.440210045,
   });
 
   final String id;
@@ -161,6 +168,13 @@ class IoTDevice {
   final String? ipAddress;
   final String? otaUrl;
   final String? wifiMode;
+  final double tdsVoltage;
+  final double tdsV25;
+  final String calMode;
+  final double tdsFactor;
+  final double ratA;
+  final double ratB;
+  final double ratC;
 
   static const List<String> actuatorNames = [
     'Pompa nutrisi A',
@@ -210,6 +224,13 @@ class IoTDevice {
     String? ipAddress,
     String? otaUrl,
     String? wifiMode,
+    double? tdsVoltage,
+    double? tdsV25,
+    String? calMode,
+    double? tdsFactor,
+    double? ratA,
+    double? ratB,
+    double? ratC,
   }) {
     return IoTDevice(
       id: id ?? this.id,
@@ -232,6 +253,13 @@ class IoTDevice {
       ipAddress: ipAddress ?? this.ipAddress,
       otaUrl: otaUrl ?? this.otaUrl,
       wifiMode: wifiMode ?? this.wifiMode,
+      tdsVoltage: tdsVoltage ?? this.tdsVoltage,
+      tdsV25: tdsV25 ?? this.tdsV25,
+      calMode: calMode ?? this.calMode,
+      tdsFactor: tdsFactor ?? this.tdsFactor,
+      ratA: ratA ?? this.ratA,
+      ratB: ratB ?? this.ratB,
+      ratC: ratC ?? this.ratC,
     );
   }
 
@@ -256,6 +284,13 @@ class IoTDevice {
         'ipAddress': ipAddress,
         'otaUrl': otaUrl,
         'wifiMode': wifiMode,
+        'tdsVoltage': tdsVoltage,
+        'tdsV25': tdsV25,
+        'calMode': calMode,
+        'tdsFactor': tdsFactor,
+        'ratA': ratA,
+        'ratB': ratB,
+        'ratC': ratC,
       };
 
   factory IoTDevice.fromJson(Map<String, dynamic> json) => IoTDevice(
@@ -286,5 +321,12 @@ class IoTDevice {
         ipAddress: json['ipAddress'] as String?,
         otaUrl: json['otaUrl'] as String?,
         wifiMode: json['wifiMode'] as String?,
+        tdsVoltage: (json['tdsVoltage'] as num?)?.toDouble() ?? 0.0,
+        tdsV25: (json['tdsV25'] as num?)?.toDouble() ?? 0.0,
+        calMode: json['calMode'] as String? ?? 'rational',
+        tdsFactor: (json['tdsFactor'] as num?)?.toDouble() ?? 1.0,
+        ratA: (json['ratA'] as num?)?.toDouble() ?? 441.427828,
+        ratB: (json['ratB'] as num?)?.toDouble() ?? -192.336753,
+        ratC: (json['ratC'] as num?)?.toDouble() ?? 0.440210045,
       );
 }

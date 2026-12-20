@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 
 import '../config/firebase_config.dart';
 import '../core/utils/formatters.dart';
+import '../core/utils/rational_calibration.dart';
 import '../models/activity_log.dart';
 import '../models/calibration_model.dart';
 import '../models/device_model.dart';
@@ -1319,22 +1320,41 @@ class AppState extends ChangeNotifier {
       );
     }
 
-    final observed = (referencePpm * 0.96 * 100).round() / 100.0;
-    final tempC = dev.temp > 0 ? dev.temp : 26.5;
-    final adcMv =
-        ((referencePpm * 1.15).clamp(180.0, 2650.0) * 10).round() / 10.0;
-    final prevFactor = dev.calibration.activeTds?.value.factor ?? 1.0;
-    final newFactor =
-        ((referencePpm / observed) * prevFactor * 1000).round() / 1000.0;
+    // Gunakan pembacaan live asli dari ESP32-S3 (fallback ke estimasi hanya jika perangkat dummy)
+    final isDummy = isDummyDevice(dev.id);
+    final double observed;
+    final double tempC;
+    final double adcMv;
+    if (isDummy && dev.tdsVoltage <= 0) {
+      observed = (referencePpm * 0.96 * 100).round() / 100.0;
+      tempC = dev.temp > 0 ? dev.temp : 26.5;
+      adcMv = ((referencePpm * 1.15).clamp(180.0, 2650.0) * 10).round() / 10.0;
+    } else {
+      if (dev.ppm <= 0) {
+        return const ActionResult.err(
+          'Pembacaan live TDS masih 0 ppm. Pastikan probe tercelup dan ESP mengirim data live.',
+        );
+      }
+      observed = dev.ppm.toDouble();
+      tempC = dev.temp > 0 ? dev.temp : 25.0;
+      adcMv = dev.tdsVoltage * 1000.0;
+    }
+
+    final prevFactor = dev.tdsFactor > 0
+        ? dev.tdsFactor
+        : (dev.calibration.activeTds?.value.factor ?? 1.0);
+    final rawFactor = (referencePpm / observed) * prevFactor;
+    final newFactor = (rawFactor.clamp(0.1, 10.0) * 1000).round() / 1000.0;
 
     final calVal = CalibrationValue(
       reference: referencePpm,
       scale: scale,
       observed: observed,
-      token: 'Faktor ${newFactor.toStringAsFixed(3)} · contoh ESP',
+      token: 'Faktor ${newFactor.toStringAsFixed(3)} · live ESP',
       adcMv: adcMv,
       tempC: tempC,
       factor: newFactor,
+      mode: 'factor',
     );
 
     final draft = CalibrationDraft(
@@ -1354,7 +1374,78 @@ class AppState extends ChangeNotifier {
     );
     _persist();
     notifyListeners();
-    return const ActionResult.ok('Pembacaan kalibrasi siap dikirim');
+    return const ActionResult.ok('Pembacaan kalibrasi live siap dikirim');
+  }
+
+  /// Menghitung & menyiapkan draf kalibrasi 4-titik Model Rasional dari titik live yang direkam pengguna.
+  ActionResult captureRationalCalibrationDraft({
+    required String deviceId,
+    required List<CalibrationPoint> points,
+    required String scale,
+  }) {
+    final dev = deviceById(deviceId);
+    final user = currentUser;
+    if (dev == null || user == null) {
+      return const ActionResult.err('Perangkat atau sesi tidak valid.');
+    }
+    if (!dev.online || !dev.maintenance) {
+      return const ActionResult.err(
+        'Aktifkan mode perawatan pada perangkat online terlebih dahulu.',
+      );
+    }
+    if (dev.calibration.pending != null || dev.calibration.draft != null) {
+      return const ActionResult.err(
+        'Masih ada draf atau perintah kalibrasi yang menunggu.',
+      );
+    }
+    if (scale != '500' && scale != '700') {
+      return const ActionResult.err('Pilih skala konversi PPM (500 atau 700).');
+    }
+
+    final fit = fitRationalModel(points);
+    if (!fit.ok) {
+      return ActionResult.err(fit.error);
+    }
+
+    final lastPt = points.last;
+    final calVal = CalibrationValue(
+      reference: lastPt.referencePpm,
+      scale: scale,
+      observed: fit.predicted.last,
+      token:
+          'R² ${fit.rSquared.toStringAsFixed(4)} · MAPE ${fit.mape.toStringAsFixed(2)}%',
+      adcMv: lastPt.va0 * 1000.0,
+      tempC: lastPt.tempC,
+      factor: 1.0,
+      mode: 'rational',
+      ratA: fit.a,
+      ratB: fit.b,
+      ratC: fit.c,
+      rSquared: fit.rSquared,
+      mape: fit.mape,
+      points: List<CalibrationPoint>.from(points),
+    );
+
+    final draft = CalibrationDraft(
+      value: calVal,
+      previous: dev.calibration.activeTds?.value,
+      userName: user.name,
+      userRoleCode: user.role.code,
+    );
+
+    _replaceDevice(
+      dev.copyWith(
+        calibration: dev.calibration.copyWith(
+          draft: draft,
+          clearResult: true,
+        ),
+      ),
+    );
+    _persist();
+    notifyListeners();
+    return ActionResult.ok(
+      'Model Rasional siap dikirim (R² ${fit.rSquared.toStringAsFixed(4)}, MAPE ${fit.mape.toStringAsFixed(2)}%)',
+    );
   }
 
   ActionResult discardCalibrationDraft(String deviceId) {
@@ -1427,6 +1518,11 @@ class AppState extends ChangeNotifier {
         factor: draft.value.factor,
         reference: draft.value.reference,
         scale: draft.value.scale,
+        mode: draft.value.mode,
+        ratA: draft.value.ratA,
+        ratB: draft.value.ratB,
+        ratC: draft.value.ratC,
+        rSquared: draft.value.rSquared,
       ));
     }
     if (isDummyDevice(dev.id)) {
@@ -1494,8 +1590,14 @@ class AppState extends ChangeNotifier {
           )
         : dev.calibration.activeTds;
 
+    final isAckRat = outcome == 'ack' && pending.value.isRational;
     _replaceDevice(
       dev.copyWith(
+        calMode: isAckRat ? 'rational' : dev.calMode,
+        ratA: isAckRat ? pending.value.ratA : dev.ratA,
+        ratB: isAckRat ? pending.value.ratB : dev.ratB,
+        ratC: isAckRat ? pending.value.ratC : dev.ratC,
+        tdsFactor: outcome == 'ack' ? pending.value.factor : dev.tdsFactor,
         calibration: dev.calibration.copyWith(
           activeTds: nextActive,
           clearPending: true,
@@ -2859,6 +2961,27 @@ class AppState extends ChangeNotifier {
         otaUrl: (tele['otaUrl'] as String?) ??
             (info['otaUrl'] as String?) ??
             existing?.otaUrl,
+        tdsVoltage: (tele['tdsVoltage'] as num?)?.toDouble() ??
+            existing?.tdsVoltage ??
+            0.0,
+        tdsV25: (tele['tdsV25'] as num?)?.toDouble() ??
+            existing?.tdsV25 ??
+            0.0,
+        calMode: (tele['calMode'] as String?) ??
+            existing?.calMode ??
+            'rational',
+        tdsFactor: (tele['tdsFactor'] as num?)?.toDouble() ??
+            existing?.tdsFactor ??
+            1.0,
+        ratA: (tele['ratA'] as num?)?.toDouble() ??
+            existing?.ratA ??
+            441.427828,
+        ratB: (tele['ratB'] as num?)?.toDouble() ??
+            existing?.ratB ??
+            -192.336753,
+        ratC: (tele['ratC'] as num?)?.toDouble() ??
+            existing?.ratC ??
+            0.440210045,
         wifiMode: (info['wifiMode'] as String?) ?? existing?.wifiMode,
       );
 
